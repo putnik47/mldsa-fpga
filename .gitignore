@@ -1,0 +1,17 @@
+__pycache__/
+sim_build/
+results.xml
+*.vcd
+*.fst
+# Vivado
+.Xil/
+reports/
+*.jou
+*.log
+synth*.out
+clockInfo.txt
+# firmware build
+soc/firmware/vectors.h
+soc/firmware/firmware.elf
+soc/firmware/firmware.bin
+soc/firmware/firmware.hex
