@@ -3,19 +3,8 @@
 #include <stdint.h>
 #include "vectors.h"
 
-#define REG(a)      (*(volatile uint32_t *)(a))
 #define CON         0x10000000u
-#define POLY_CTRL   0x20000000u
-#define POLY_SEL    0x20000004u
-#define POLY_COEF   ((volatile uint32_t *)0x20001000u)
-#define SHAKE_CTRL  0x30000000u
-#define SHAKE_IN_LO 0x30000004u
-#define SHAKE_IN_HI 0x30000008u
-#define SHAKE_PUSH  0x3000000Cu
-#define SHAKE_STAT  0x30000010u
-#define SHAKE_OUT_LO 0x30000014u
-#define SHAKE_OUT_HI 0x30000018u
-#define SHAKE_POP   0x3000001Cu
+#include "../mldsa_regs.h"
 
 enum { OP_NTT = 0, OP_INTT = 1, OP_PWM = 2 };
 enum { RAM_A = 0, RAM_B = 1 };
@@ -29,13 +18,6 @@ static void putdec(uint32_t v)
     int n = 0;
     do { buf[n++] = '0' + v % 10; v /= 10; } while (v);
     while (n) putch(buf[--n]);
-}
-
-static inline uint32_t cycles(void)
-{
-    uint32_t c;
-    __asm__ volatile ("rdcycle %0" : "=r"(c));
-    return c;
 }
 
 // ---------------- polynomial accelerator ----------------

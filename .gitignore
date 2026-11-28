@@ -21,3 +21,12 @@ soc/fw_verify/firmware.elf
 soc/fw_verify/firmware.bin
 soc/fw_verify/firmware.hex
 soc/reports_64k/
+# board build outputs
+board/build/
+board/reports/
+board/sim/xsim_work/
+board/sim/sim_cases.bin
+board/host/cases.bin
+board/fw/*.elf
+board/fw/*.bin
+board/fw/*.hex

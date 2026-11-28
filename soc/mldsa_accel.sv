@@ -1,0 +1,137 @@
+// ML-DSA accelerators as one PicoRV32 bus slave: poly_arith, shake and rej_sampler.
+// Used by the simulation SoC (soc.sv) and by the Arty A7 board SoC (board/rtl/board_core.v).
+//
+// The slave answers when sel = mem_valid && (address in its region); ready is a one-cycle pulse,
+// as for the other slaves on a PicoRV32 bus where mem_ready is the OR of all slave ready signals.
+// Register map, offsets from the base (0x0400_0000 on both SoCs), addr[21:20] selects the block:
+//   0x00_0000  poly CTRL   W: bit8 start, bits1:0 op (0 NTT, 1 INTT, 2 PWM)   R: bit0 busy, bit1 done (sticky)
+//   0x00_0004  poly SEL    0 = RAM A, 1 = RAM B for the coefficient window
+//   0x00_1000  poly coefficient window, word i = coefficient i (idle only)
+//   0x10_0000  shake CTRL  W: bit0 start, bit1 mode (0 SHAKE128, 1 SHAKE256)
+//   0x10_0004  shake IN_LO, 0x10_0008 IN_HI
+//   0x10_000C  shake PUSH  W: bits3:0 bytes, bit8 last  (push IN_HI:IN_LO)
+//   0x10_0010  shake STAT  R: bit0 in_ready, bit1 out_valid
+//   0x10_0014  shake OUT_LO, 0x10_0018 OUT_HI (read)
+//   0x10_001C  shake POP   W: take the current output word
+//   0x20_0000  sampler CTRL W: bit0 start   R: bit0 busy
+//              RejNTTPoly: takes the SHAKE output (start SHAKE128 and absorb the seed first) and writes
+//              256 coefficients to poly RAM B; poly must be idle and the CPU must not use the window
+module mldsa_accel #(
+    parameter string ZETA_FILE = "../ntt/zetas.mem"
+) (
+    input  logic        clk,
+    input  logic        rst,
+    input  logic        sel,            // mem_valid and the address is in this slave's region
+    input  logic        mem_ready_any,  // mem_ready of the whole bus
+    input  logic [21:0] addr,
+    input  logic [31:0] wdata,
+    input  logic [3:0]  wstrb,
+    output logic        ready,
+    output logic [31:0] rdata
+);
+    wire       req      = sel && !mem_ready_any;
+    wire       is_write = |wstrb;
+    wire [1:0] blk      = addr[21:20];
+    wire       is_coef  = (blk == 2'd0) && addr[12];
+    logic      coef_wait;                        // second cycle of a coefficient read
+
+    // ---------------- poly_arith ----------------
+    logic        p_start, p_busy, p_done, p_done_sticky, p_sel;
+    logic [1:0]  p_op;
+    logic [22:0] p_rdata;
+    wire         p_we = req && is_coef && is_write;    // RAM write happens in the request cycle
+
+    // the sampler owns the coefficient port (RAM B) while it runs
+    logic        r_start, r_busy, r_we, r_in_ready;
+    logic [7:0]  r_addr;
+    logic [22:0] r_wdata;
+
+    poly_arith #(.ZETA_FILE(ZETA_FILE)) u_poly (
+        .clk, .rst, .start(p_start), .op(p_op), .busy(p_busy), .done(p_done),
+        .ext_sel(r_busy | p_sel), .ext_we(r_busy ? r_we : p_we),
+        .ext_addr(r_busy ? r_addr : addr[9:2]), .ext_wdata(r_busy ? r_wdata : wdata[22:0]),
+        .ext_rdata(p_rdata));
+
+    // ---------------- shake ----------------
+    logic        s_start, s_mode, s_in_valid, s_in_last, s_in_ready, s_out_valid, s_out_ready;
+    logic [3:0]  s_in_bytes;
+    logic [63:0] s_in_data, s_out_data;
+
+    shake u_shake (
+        .clk, .rst, .start(s_start), .mode(s_mode),
+        .in_valid(s_in_valid), .in_data(s_in_data), .in_bytes(s_in_bytes), .in_last(s_in_last),
+        .in_ready(s_in_ready), .out_valid(s_out_valid), .out_data(s_out_data),
+        .out_ready(s_out_ready | r_in_ready));
+
+    // ---------------- rej_sampler ----------------
+    rej_sampler u_smp (
+        .clk, .rst, .start(r_start), .busy(r_busy), .done(),
+        .in_valid(s_out_valid), .in_data(s_out_data), .in_ready(r_in_ready),
+        .we(r_we), .addr(r_addr), .wdata(r_wdata));
+
+    // ---------------- registers ----------------
+    always_ff @(posedge clk) begin
+        ready       <= 1'b0;
+        p_start     <= 1'b0;
+        s_start     <= 1'b0;
+        s_in_valid  <= 1'b0;
+        s_out_ready <= 1'b0;
+        r_start     <= 1'b0;
+        if (p_done) p_done_sticky <= 1'b1;
+
+        if (rst) begin
+            coef_wait <= 1'b0; p_done_sticky <= 1'b0; p_sel <= 1'b0; p_op <= '0; s_mode <= 1'b0;
+        end else if (req) begin
+            case (blk)
+                2'd0: begin
+                    if (is_coef) begin
+                        if (is_write) begin
+                            ready <= 1'b1;
+                        end else if (!coef_wait) begin
+                            coef_wait <= 1'b1;               // RAM registers the address now
+                        end else begin
+                            coef_wait <= 1'b0;
+                            rdata <= {9'b0, p_rdata}; ready <= 1'b1;
+                        end
+                    end else begin
+                        case (addr[3:2])
+                            2'd0: if (is_write) begin
+                                      p_op <= wdata[1:0];
+                                      if (wdata[8]) begin p_start <= 1'b1; p_done_sticky <= 1'b0; end
+                                  end
+                            2'd1: if (is_write) p_sel <= wdata[0];
+                            default: ;
+                        endcase
+                        rdata <= (addr[3:2] == 2'd0) ? {30'b0, p_done_sticky, p_busy} : {31'b0, p_sel};
+                        ready <= 1'b1;
+                    end
+                end
+                2'd1: begin
+                    if (is_write) begin
+                        case (addr[4:2])
+                            3'd0: begin s_start <= wdata[0]; s_mode <= wdata[1]; end
+                            3'd1: s_in_data[31:0]  <= wdata;
+                            3'd2: s_in_data[63:32] <= wdata;
+                            3'd3: begin s_in_bytes <= wdata[3:0]; s_in_last <= wdata[8]; s_in_valid <= 1'b1; end
+                            3'd7: s_out_ready <= 1'b1;
+                            default: ;
+                        endcase
+                    end
+                    case (addr[4:2])
+                        3'd4:    rdata <= {30'b0, s_out_valid, s_in_ready};
+                        3'd5:    rdata <= s_out_data[31:0];
+                        3'd6:    rdata <= s_out_data[63:32];
+                        default: rdata <= '0;
+                    endcase
+                    ready <= 1'b1;
+                end
+                2'd2: begin
+                    if (is_write) r_start <= wdata[0];
+                    rdata <= {31'b0, r_busy | r_start};       // busy from the start write on
+                    ready <= 1'b1;
+                end
+                default: begin rdata <= '0; ready <= 1'b1; end
+            endcase
+        end
+    end
+endmodule
