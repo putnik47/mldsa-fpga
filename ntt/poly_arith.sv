@@ -26,19 +26,20 @@ module poly_arith #(
 
     // ---------------- modular arithmetic ----------------
     // 2^23 = 2^13 - 1 (mod q), so x = a*2^23 + b  ->  a*2^13 - a + b
-    function automatic logic [36:0] red_stage1(input logic [45:0] x);
-        logic [22:0] a, b;
-        a = x[45:23]; b = x[22:0];
+    // Input is a 23 x 24 bit product (< 2q^2 < 2^47), see the INTT operand below.
+    function automatic logic [37:0] red_stage1(input logic [46:0] x);
+        logic [23:0] a, b;
+        a = x[46:23]; b = {1'b0, x[22:0]};
         return {a, 13'b0} - {14'b0, a} + {14'b0, b};
     endfunction
 
-    function automatic logic [22:0] red_stage2(input logic [36:0] y);
-        logic [36:0] v;
-        logic [13:0] c;
+    function automatic logic [22:0] red_stage2(input logic [37:0] y);
+        logic [37:0] v;
+        logic [14:0] c;
         v = y;
-        for (int n = 0; n < 2; n++) begin
-            c = v[36:23];
-            v = {10'b0, c, 13'b0} - {23'b0, c} + {14'b0, v[22:0]};
+        for (int n = 0; n < 2; n++) begin          // < 2^29 after the first pass, < 2^24 after the second
+            c = v[37:23];
+            v = {10'b0, c, 13'b0} - {23'b0, c} + {15'b0, v[22:0]};
         end
         return (v[23:0] >= {1'b0, Q}) ? 23'(v[23:0] - {1'b0, Q}) : v[22:0];
     endfunction
@@ -83,9 +84,10 @@ module poly_arith #(
         jb = j | len;
     end
 
-    logic [22:0] a_r, b_r, z_q, mx, my, t_r;
-    logic [45:0] p_r;
-    logic [36:0] y_r;
+    logic [22:0] a_r, b_r, z_q, mx, t_r;
+    logic [23:0] my;                // up to 2q - 1 (INTT operand a + q - b)
+    logic [46:0] p_r;
+    logic [37:0] y_r;
 
     // ---------------- memories ----------------
     logic [7:0]  a_addr_a, a_addr_b, b_addr_a;
@@ -137,13 +139,15 @@ module poly_arith #(
                     a_r <= a_rd_a; b_r <= a_rd_b;
                     if (elem) begin
                         mx <= (op_r == OP_PWM) ? b_rd_a : F;
-                        my <= a_rd_a;
+                        my <= {1'b0, a_rd_a};
                     end else if (op_r == OP_NTT) begin
                         mx <= z_q;                       // t = zeta * b
-                        my <= a_rd_b;
+                        my <= {1'b0, a_rd_b};
                     end else begin
-                        mx <= Q - z_q;                   // t = -zeta * (a - b)
-                        my <= sub_mod(a_rd_a, a_rd_b);
+                        // t = -zeta * (a - b). a + q - b is in [1, 2q) and needs no compare or mux,
+                        // which keeps the RAM output -> DSP input path short; the reduction removes the extra q.
+                        mx <= Q - z_q;
+                        my <= {1'b0, a_rd_a} + {1'b0, Q} - {1'b0, a_rd_b};
                     end
                     fsm <= MUL;
                 end

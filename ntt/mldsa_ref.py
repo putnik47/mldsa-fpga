@@ -65,13 +65,13 @@ def negacyclic_mul(a, b):
 
 
 def reduce_stage1(x):
-    """x < 2^46 -> y < 2^37, y = x mod Q. Uses 2^23 = 2^13 - 1 (mod Q)."""
+    """x < 2^47 -> y < 2^38, y = x mod Q. Uses 2^23 = 2^13 - 1 (mod Q)."""
     a, b = x >> 23, x & M23
     return (a << 13) - a + b
 
 
 def reduce_stage2(y):
-    """y < 2^37 -> result in [0, Q)."""
+    """y < 2^38 -> result in [0, Q)."""
     for _ in range(2):
         c, d = y >> 23, y & M23
         y = (c << 13) - c + d
@@ -91,6 +91,10 @@ if __name__ == "__main__":
     edge = [0, 1, Q - 1, Q - 2, 1 << 22, M23 % Q]
     pairs = [(a, b) for a in edge for b in edge] + [(rng.randrange(Q), rng.randrange(Q)) for _ in range(200000)]
     for a, b in pairs:
+        assert mulmod(a, b) == a * b % Q, (a, b)
+    # INTT operand a + Q - b is in [1, 2Q): products up to (Q-1)*(2Q-1) < 2^47 must reduce too
+    big = [(Q - 1, 2 * Q - 1), (1, 2 * Q - 1)] + [(rng.randrange(Q), rng.randrange(1, 2 * Q)) for _ in range(200000)]
+    for a, b in big:
         assert mulmod(a, b) == a * b % Q, (a, b)
     a = [rng.randrange(Q) for _ in range(N)]
     b = [rng.randrange(Q) for _ in range(N)]

@@ -46,9 +46,16 @@ module soc #(
         .irq(32'd0), .eoi(), .trace_valid(), .trace_data()
     );
 
-    // ---------------- RAM ----------------
-    logic [31:0] ram [MEM_WORDS];
-    initial $readmemh(FIRMWARE, ram);
+    // ---------------- RAM (block RAM, 1-cycle registered read) ----------------
+    logic [31:0] ram_rdata, bus_rdata;
+    logic        ram_sel_q;                      // last completed access was RAM
+    wire         ram_en = mem_valid && !mem_ready && (mem_addr[31:28] == 4'h0);
+
+    soc_ram #(.WORDS(MEM_WORDS), .INIT(FIRMWARE)) u_ram (
+        .clk, .en(ram_en), .we(mem_wstrb), .addr(mem_addr[$clog2(MEM_WORDS)+1:2]),
+        .wdata(mem_wdata), .rdata(ram_rdata));
+
+    assign mem_rdata = ram_sel_q ? ram_rdata : bus_rdata;
 
     // ---------------- poly_arith ----------------
     logic        p_start, p_busy, p_done, p_done_sticky, p_sel, p_we;
@@ -86,6 +93,7 @@ module soc #(
         s_in_valid  <= 1'b0;
         s_out_ready <= 1'b0;
         con_valid   <= 1'b0;
+        ram_sel_q   <= 1'b0;
         if (p_done) p_done_sticky <= 1'b1;
 
         if (rst) begin
@@ -94,9 +102,7 @@ module soc #(
         end else if (req) begin
             case (region)
                 4'h0: begin
-                    for (int b = 0; b < 4; b++)
-                        if (mem_wstrb[b]) ram[mem_addr[$clog2(MEM_WORDS)+1:2]][8*b +: 8] <= mem_wdata[8*b +: 8];
-                    mem_rdata <= ram[mem_addr[$clog2(MEM_WORDS)+1:2]];
+                    ram_sel_q <= 1'b1;               // u_ram does the access, data valid next cycle
                     mem_ready <= 1'b1;
                 end
                 4'h1: begin
@@ -110,7 +116,7 @@ module soc #(
                     if (is_write && mem_addr[7:0] == 8'h10) begin
                         exit_valid <= 1'b1; exit_code <= mem_wdata;
                     end
-                    mem_rdata <= '0; mem_ready <= 1'b1;
+                    bus_rdata <= '0; mem_ready <= 1'b1;
                 end
                 4'h2: begin
                     if (is_coef) begin
@@ -120,7 +126,7 @@ module soc #(
                             coef_wait <= 1'b1;               // RAM registers the address now
                         end else begin
                             coef_wait <= 1'b0;
-                            mem_rdata <= {9'b0, p_rdata}; mem_ready <= 1'b1;
+                            bus_rdata <= {9'b0, p_rdata}; mem_ready <= 1'b1;
                         end
                     end else begin
                         case (mem_addr[3:2])
@@ -131,7 +137,7 @@ module soc #(
                             2'd1: if (is_write) p_sel <= mem_wdata[0];
                             default: ;
                         endcase
-                        mem_rdata <= (mem_addr[3:2] == 2'd0) ? {30'b0, p_done_sticky, p_busy} : {31'b0, p_sel};
+                        bus_rdata <= (mem_addr[3:2] == 2'd0) ? {30'b0, p_done_sticky, p_busy} : {31'b0, p_sel};
                         mem_ready <= 1'b1;
                     end
                 end
@@ -147,14 +153,14 @@ module soc #(
                         endcase
                     end
                     case (mem_addr[4:2])
-                        3'd4:    mem_rdata <= {30'b0, s_out_valid, s_in_ready};
-                        3'd5:    mem_rdata <= s_out_data[31:0];
-                        3'd6:    mem_rdata <= s_out_data[63:32];
-                        default: mem_rdata <= '0;
+                        3'd4:    bus_rdata <= {30'b0, s_out_valid, s_in_ready};
+                        3'd5:    bus_rdata <= s_out_data[31:0];
+                        3'd6:    bus_rdata <= s_out_data[63:32];
+                        default: bus_rdata <= '0;
                     endcase
                     mem_ready <= 1'b1;
                 end
-                default: begin mem_rdata <= '0; mem_ready <= 1'b1; end
+                default: begin bus_rdata <= '0; mem_ready <= 1'b1; end
             endcase
         end
     end

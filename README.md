@@ -24,14 +24,14 @@ roadmap below.
 |---|---|---|
 | Keccak round | `keccak/keccak_round.sv` | One combinational Keccak-f[1600] round (theta, rho, pi, chi, iota) |
 | Keccak-f[1600] | `keccak/keccak_f1600.sv` | Full permutation, one round per clock, 24 cycles |
-| SHAKE | `keccak/shake.sv` | SHAKE128 / SHAKE256 sponge with 64-bit valid/ready input and output streams |
+| SHAKE | `keccak/shake.sv` | SHAKE128 / SHAKE256 sponge with 64-bit valid/ready input and output streams, lane-shifting rate |
 | NTT | `ntt/ntt.sv` | Forward NTT, n = 256, q = 8380417, one Cooley-Tukey butterfly |
 | Polynomial unit | `ntt/poly_arith.sv` | NTT, inverse NTT (Gentleman-Sande, scaled by 256^-1) and pointwise multiply sharing one multiplier |
-| SoC | `soc/soc.sv` | PicoRV32 with the accelerators as memory-mapped devices; memory map in the file header |
+| SoC | `soc/soc.sv`, `soc/soc_ram.sv` | PicoRV32 with the accelerators as memory-mapped devices; memory map in the file header; RAM in block RAM |
 | Firmware | `soc/firmware/` | C code that drives the accelerators and checks the results itself |
 
 Modular reduction uses the shape of the modulus instead of a divider: q = 2^23 - 2^13 + 1, so
-2^23 = 2^13 - 1 (mod q) and a 46-bit product is reduced with shifts and additions in three passes.
+2^23 = 2^13 - 1 (mod q) and a product of up to 47 bits is reduced with shifts and additions in three passes.
 
 ## Verification
 
@@ -70,21 +70,25 @@ Vivado 2024.2, out-of-context place and route, XC7A35T speed grade -1L, 100 MHz 
 | Design | LUT | FF | BRAM | DSP | Worst slack |
 |---|---|---|---|---|---|
 | Keccak-f[1600] | 2 809 | 1 607 | 0 | 0 | 2.03 ns |
-| SHAKE128/256 | 6 308 | 1 705 | 0 | 0 | 0.35 ns |
+| SHAKE128/256 | 3 166 | 1 618 | 0 | 0 | 2.77 ns |
 | NTT | 289 | 114 | 1.5 | 2 | 2.25 ns |
-| Polynomial unit (NTT, INTT, PWM) | 580 | 148 | 2 | 2 | 0.10 ns |
-| Whole SoC | 10 851 (52 %) | 3 160 | 2 | 2 | 0.31 ns |
+| Polynomial unit (NTT, INTT, PWM) | 553 | 149 | 2 | 2 | 0.79 ns |
+| Whole SoC | 5 346 (26 %) | 2 961 | 6 | 2 | 1.75 ns |
 
-What the reports show and what I plan to change:
+### Optimisation pass
 
-- **SHAKE is the largest block** and holds the critical path (93 % routing). The state is written and read
-  with variable indexes (`st[64*widx]`, `st[8*pad_byte]`), which turns into wide multiplexers. Shifting the
-  rate lanes so that input and output always use a fixed position should cut the area and fix the timing.
-- **The SoC RAM is not in block RAM**: the byte-enable write inside the bus `case` statement made Vivado use
-  about 2 000 LUTs of distributed RAM. It should move to a separate module written in the BRAM template style.
-- **Polynomial unit timing**: the critical path goes from the RAM output through `sub_mod` (a - b for the
-  inverse NTT) into the DSP input register. Using the BRAM output register or giving the subtraction its own
-  cycle fixes it.
+The first versions worked but the reports showed three problems. Fixing them halved the SoC, with the
+same cycle counts and all tests still passing:
+
+| Problem in the first version | Change | Result |
+|---|---|---|
+| SHAKE wrote and read the state with variable indexes (`st[64*widx]`, `st[8*pad_byte]`), which became wide multiplexers and held the critical path | Lane shifting: input is always XORed into lane 0 and output is always read from lane 0; the rate lanes rotate by one per word and are back in order after a full block; padding is added word by word | 6 308 &rarr; 3 166 LUT, slack 0.35 &rarr; 2.77 ns |
+| The SoC RAM used a byte-enable write inside the bus `case` statement, so Vivado built about 2 000 LUTs of distributed RAM | Separate `soc_ram` module in the block RAM template style; the bus takes the read data from it one cycle later, as before | RAM in 4 RAMB36 tiles |
+| Polynomial unit: RAM output &rarr; `sub_mod` (compare, subtract, mux) &rarr; DSP input was the critical path | The INTT operand is `a + q - b` (range 1 to 2q - 1) without the compare; the reduction after the multiplier was widened from 46 to 47 bits and removes the extra q. The Python reference checks the wider range on 200 000 extra pairs | Slack 0.10 &rarr; 0.79 ns, no extra cycle |
+| Whole SoC | | 10 851 &rarr; 5 346 LUT (52 % &rarr; 26 %), slack 0.31 &rarr; 1.75 ns |
+
+Still open:
+
 - **Data transfer dominates** the firmware-driven product (62 589 cycles vs 15 363 in the accelerator):
   the CPU copies 1 280 coefficients one word at a time. A DMA or keeping vectors in accelerator memory is
   the next step for speed.
@@ -93,11 +97,10 @@ What the reports show and what I plan to change:
 
 ## Roadmap
 
-1. The fixes above (SHAKE lane shifting, SoC RAM in BRAM, timing margin).
-2. ML-DSA Verify on the SoC: ExpandA and SampleInBall from SHAKE, UseHint, w1 encoding, norm check,
+1. ML-DSA Verify on the SoC: ExpandA and SampleInBall from SHAKE, UseHint, w1 encoding, norm check,
    checked against NIST test vectors. Verify first, because it has no rejection loop and no secret data.
-3. UART output and constraints for running on the Arty A7-35T board.
-4. KeyGen and Sign.
+2. UART output and constraints for running on the Arty A7-35T board.
+3. KeyGen and Sign.
 
 ## Running
 

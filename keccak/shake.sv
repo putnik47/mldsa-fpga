@@ -2,6 +2,12 @@
 // Input:  words of 8 bytes, little-endian; only the last word may be partial (in_bytes 0..8).
 //         An empty message is one word with in_last=1, in_bytes=0.
 // Output: endless stream of 64-bit words until the next start.
+//
+// Lane shifting: input words are always XORed into lane 0 and output is always read from lane 0.
+// After each word the rate lanes rotate by one (lane i <- lane i+1, last rate lane <- lane 0 ^ word),
+// so after a full block of rw words the lanes are back in their original order for the permutation.
+// This replaces the variable-index read/write of the state (st[64*widx], st[8*pad_byte]) with a
+// fixed shift, and the padding is applied word by word as the lanes pass lane 0.
 module shake (
     input  logic        clk,
     input  logic        rst,
@@ -16,56 +22,80 @@ module shake (
     output logic [63:0] out_data,
     input  logic        out_ready
 );
-    typedef enum logic [2:0] {IDLE, ABSORB, PAD, PERM, SQUEEZE} state_t;
+    typedef enum logic [2:0] {IDLE, ABSORB, PADF, PERM, SQUEEZE} state_t;
     state_t fsm, after;               // after = where to go when the permutation ends
 
     logic [1599:0] st, nxt;
-    logic [4:0]    rnd, widx;         // round counter, word index inside the rate
-    logic [7:0]    pad_byte;          // byte position of the 0x1F padding
-    logic          md;
+    logic [4:0]    rnd, widx;         // round counter, word index inside the block
+    logic          md;                // latched mode
+    logic          pend1f;            // the 0x1F pad byte still has to go into the next word
 
-    wire [4:0] rw     = md ? 5'd17 : 5'd21;  // rate in 64-bit words
-    wire [7:0] rbytes = {rw, 3'b000};        // rate in bytes
+    wire [4:0] rw   = md ? 5'd17 : 5'd21;    // rate in 64-bit words
+    wire       lastw = (widx == rw - 1);     // current word is the last one of the block
 
     keccak_round u_round (.st(st), .rnd(rnd), .nxt(nxt));
 
-    function automatic logic [63:0] keep_bytes(input logic [63:0] d, input logic [3:0] n);
-        for (int i = 0; i < 8; i++)
-            keep_bytes[8*i +: 8] = (i < n) ? d[8*i +: 8] : 8'h00;
+    // Rate lanes rotate by one; lane 0 (XOR word w) moves to the last rate lane (16 or 20).
+    function automatic logic [1599:0] shift(input logic [1599:0] s, input logic [63:0] w, input logic m);
+        logic [63:0] l [25];
+        logic [63:0] o [25];
+        for (int i = 0; i < 25; i++) l[i] = s[64*i +: 64];
+        o = l;
+        for (int i = 0; i < 16; i++) o[i] = l[i+1];
+        if (m) begin                          // SHAKE256: 17 rate lanes
+            o[16] = l[0] ^ w;
+        end else begin                        // SHAKE128: 21 rate lanes
+            for (int i = 16; i < 20; i++) o[i] = l[i+1];
+            o[20] = l[0] ^ w;
+        end
+        for (int i = 0; i < 25; i++) shift[64*i +: 64] = o[i];
     endfunction
+
+    // Last input word: keep the valid bytes and add the 0x1F pad byte right after them.
+    function automatic logic [63:0] last_word(input logic [63:0] d, input logic [3:0] n);
+        for (int i = 0; i < 8; i++)
+            last_word[8*i +: 8] = (i < int'(n)) ? d[8*i +: 8] : ((i == int'(n)) ? 8'h1F : 8'h00);
+    endfunction
+
+    localparam logic [63:0] PAD_END = 64'h80 << 56;   // 0x80 in the last byte of the block
+
+    logic [63:0] w_in;
+    always_comb begin
+        w_in = in_last ? last_word(in_data, in_bytes) : in_data;
+        if (in_last && in_bytes != 4'd8 && lastw) w_in = w_in ^ PAD_END;
+    end
+    wire [63:0] w_pad = (pend1f ? 64'h1F : 64'h0) ^ (lastw ? PAD_END : 64'h0);
 
     assign in_ready  = (fsm == ABSORB);
     assign out_valid = (fsm == SQUEEZE);
-    assign out_data  = st[64*widx +: 64];
+    assign out_data  = st[63:0];
 
     always_ff @(posedge clk) begin
-        logic [1599:0] t;
         if (rst) begin
             fsm <= IDLE;
         end else if (start) begin
-            st <= '0; widx <= '0; md <= mode; fsm <= ABSORB;
+            st <= '0; widx <= '0; md <= mode; pend1f <= 1'b0; fsm <= ABSORB;
         end else begin
             case (fsm)
                 ABSORB: if (in_valid) begin
-                    st[64*widx +: 64] <= st[64*widx +: 64] ^ (in_last ? keep_bytes(in_data, in_bytes) : in_data);
-                    if (in_last) begin
-                        if ({widx, 3'b000} + {4'b0, in_bytes} == rbytes) begin
-                            // message ends exactly on a block boundary: permute, then pad a fresh block
-                            pad_byte <= '0; widx <= '0; rnd <= '0; after <= PAD; fsm <= PERM;
-                        end else begin
-                            pad_byte <= {widx, 3'b000} + {4'b0, in_bytes}; fsm <= PAD;
-                        end
-                    end else if (widx == rw - 1) begin
-                        widx <= '0; rnd <= '0; after <= ABSORB; fsm <= PERM;
+                    st     <= shift(st, w_in, md);
+                    pend1f <= in_last && (in_bytes == 4'd8);   // full last word: 0x1F goes into the next one
+                    if (lastw) begin
+                        widx <= '0; rnd <= '0; fsm <= PERM;
+                        after <= !in_last ? ABSORB : (in_bytes == 4'd8) ? PADF : SQUEEZE;
+                    end else begin
+                        widx <= widx + 1'b1;
+                        if (in_last) fsm <= PADF;
+                    end
+                end
+                PADF: begin                                    // remaining words of the final block
+                    st     <= shift(st, w_pad, md);
+                    pend1f <= 1'b0;
+                    if (lastw) begin
+                        widx <= '0; rnd <= '0; after <= SQUEEZE; fsm <= PERM;
                     end else begin
                         widx <= widx + 1'b1;
                     end
-                end
-                PAD: begin
-                    t = st;
-                    t[8*pad_byte +: 8]   = t[8*pad_byte +: 8] ^ 8'h1F;
-                    t[8*(rbytes-1) +: 8] = t[8*(rbytes-1) +: 8] ^ 8'h80;
-                    st <= t; widx <= '0; rnd <= '0; after <= SQUEEZE; fsm <= PERM;
                 end
                 PERM: begin
                     st <= nxt;
@@ -73,7 +103,8 @@ module shake (
                     else rnd <= rnd + 1'b1;
                 end
                 SQUEEZE: if (out_ready) begin
-                    if (widx == rw - 1) begin
+                    st <= shift(st, 64'h0, md);
+                    if (lastw) begin
                         widx <= '0; rnd <= '0; after <= SQUEEZE; fsm <= PERM;
                     end else begin
                         widx <= widx + 1'b1;
