@@ -15,3 +15,9 @@ soc/firmware/vectors.h
 soc/firmware/firmware.elf
 soc/firmware/firmware.bin
 soc/firmware/firmware.hex
+# NIST ACVP vectors (14 MB), fetched by verify/get_acvp.sh
+verify/acvp/
+soc/fw_verify/firmware.elf
+soc/fw_verify/firmware.bin
+soc/fw_verify/firmware.hex
+soc/reports_64k/
