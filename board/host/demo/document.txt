@@ -1,0 +1,4 @@
+This document was signed on a Digilent Arty A7-35T FPGA board
+with ML-DSA-44 (FIPS 204): PicoRV32 RISC-V CPU with SHAKE, NTT and
+sampler accelerators written in SystemVerilog.
+28 November 2026

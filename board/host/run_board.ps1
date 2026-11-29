@@ -50,6 +50,7 @@ try {
     Wait-For $sp "READY" 15 ([ref]$seen)
 
     $len = $data.Length
+    $sp.Write([byte[]]@([byte][char]'T'), 0, 1)                  # test command
     $sp.Write([BitConverter]::GetBytes([uint32]$len), 0, 4)
     $t0 = Get-Date
     for ($o = 0; $o -lt $len; $o += 4096) {

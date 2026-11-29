@@ -7,7 +7,7 @@
 // The UART runs with divider 60 in this build (fw/Makefile, target sim); one bit = divider + 2 cycles.
 module tb_board;
     localparam integer BIT_PS   = 62 * 10000;      // (60 + 2) cycles of 10 ns
-    localparam integer NBYTES   = 8176;            // size of sim_uart.hex
+    localparam integer NBYTES   = 8177;            // size of sim_uart.hex: "T", length, case file
     localparam integer MAX_CYC  = 40_000_000;
 
     reg clk = 0;

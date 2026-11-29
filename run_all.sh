@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run every simulation test except the board one (board/sim, xsim): Keccak, SHAKE, sampler, NTT, polynomial unit,
-# the PicoRV32 SoC and ML-DSA-44 Verify on it.
+# the PicoRV32 SoC and ML-DSA-44 KeyGen, Sign and Verify on it.
 # Needs: Verilator >= 5.036, Python 3 with cocotb >= 2.0, riscv64-unknown-elf-gcc.
 # Optional: VENV=/path/to/venv ./run_all.sh
 set -e
@@ -15,6 +15,6 @@ make -C ntt    SIM=verilator SIM_BUILD=/tmp/mldsa_ntt    TOP=ntt
 make -C ntt    SIM=verilator SIM_BUILD=/tmp/mldsa_poly   TOP=poly
 make -C soc/firmware
 make -C soc    SIM=verilator SIM_BUILD=/tmp/mldsa_soc
-make -C soc/fw_verify firmware.hex
-make -C soc    SIM=verilator SIM_BUILD=/tmp/mldsa_soc_verify FW=verify
+make -C soc/fw_mldsa firmware.hex
+make -C soc    SIM=verilator SIM_BUILD=/tmp/mldsa_soc_mldsa FW=mldsa
 make -C board/fw all sim                 # board firmware builds (the board test itself: board/sim/run_board_sim.ps1)

@@ -1,16 +1,18 @@
-// ML-DSA-44 Verify on the Arty A7-35T board.
-// Protocol over UART (115200 8N1, host side: host/run_board.ps1):
-//   board: "READY"
-//   host:  4-byte little-endian length L, then L bytes = the case file made by host/make_cases.py
-//   board: "GOT <L> bytes, sum <32-bit word sum>"; the case file is stored in DDR3 from 0x1000_0000
-//   board: one line per case, then "RESULT: PASS|FAIL <right>/<total>"
+// ML-DSA-44 on the Arty A7-35T board: key generation, signing and verification over the UART.
+// Protocol (115200 8N1, host side: host/run_board.ps1 and host/sign.ps1). The board prints "READY" and
+// waits for one command byte; after each command it prints "READY" again.
+//   'K' + 32-byte seed       KeyGen. Keeps the secret key in BRAM, prints "PK <hex>" (1312 bytes).
+//   'S' + u32 length + data  Sign the data (pure ML-DSA, empty context, deterministic: rnd = 0) with the
+//                            key from 'K'. The data goes to DDR3 first. Prints "SIG <hex>" (2420 bytes).
+//   'T' + u32 length + file  NIST test: the case file from host/make_cases.py goes to DDR3, every case is
+//                            verified, one line per case, then "RESULT: PASS|FAIL <right>/<total>".
 // Case file: u32 number of cases, then per case u32 tcId, u32 expected (1 valid / 0 invalid),
 //   u32 mlen, pk (1312 B), sig (2420 B), M' (mlen B), zero padding to 4 bytes.
-// Each case is copied from DDR3 to a BRAM buffer before Verify, so the timing does not depend on the cache.
+// All lengths are little-endian. Numbers in the replies are cycles of the 100 MHz CPU clock.
 #include <stdint.h>
 #include "board.h"
 #include "../../soc/mldsa_regs.h"
-#include "../../soc/fw_verify/mldsa_verify.h"
+#include "../../soc/fw_mldsa/mldsa44.h"
 
 #ifndef UART_DIVIDER
 #define UART_DIVIDER 868          // 100 MHz / 115200; the simulation test bench uses a smaller value
@@ -18,7 +20,8 @@
 #define MAX_MSG 8448
 #define MAX_FILE (16u << 20)      // 16 MB of the 256 MB DDR3
 
-static uint8_t pk[MLDSA44_PK_LEN], sig[MLDSA44_SIG_LEN], msg[MAX_MSG];
+static uint8_t pk[MLDSA44_PK_LEN], sk[MLDSA44_SK_LEN], sig[MLDSA44_SIG_LEN], msg[MAX_MSG];
+static int have_key;
 
 static void putdec(uint32_t v)
 {
@@ -27,16 +30,39 @@ static void putdec(uint32_t v)
     do { b[n++] = '0' + v % 10; v /= 10; } while (v);
     while (n) uart_putc(b[--n]);
 }
-static void puthex(uint32_t v)
+static void puthex32(uint32_t v)
 {
     uart_puts("0x");
     for (int i = 28; i >= 0; i -= 4) uart_putc("0123456789abcdef"[(v >> i) & 15]);
+}
+static void puthex_bytes(const uint8_t *p, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        uart_putc("0123456789abcdef"[p[i] >> 4]);
+        uart_putc("0123456789abcdef"[p[i] & 15]);
+    }
 }
 static uint32_t get_u32(void)
 {
     uint32_t v = 0;
     for (int i = 0; i < 4; i++) v |= (uint32_t)uart_getc_block() << (8 * i);
     return v;
+}
+// receive u32 length + data into DDR3 from 0x1000_0000, read it back, print the checksum; returns the length
+static uint32_t receive_to_ddr3(void)
+{
+    uint32_t len = get_u32(), sum = 0, sum_rd = 0;
+    if (len > MAX_FILE) { uart_puts("ERROR: too large\r\n"); return 0; }
+    for (uint32_t i = 0; i < len; i += 4) {
+        uint32_t w = 0;
+        for (uint32_t k = 0; k < 4 && i + k < len; k++) w |= (uint32_t)uart_getc_block() << (8 * k);
+        DDR3[i >> 2] = w;
+        sum += w;
+    }
+    for (uint32_t i = 0; i < len; i += 4) sum_rd += DDR3[i >> 2];
+    uart_puts("GOT "); putdec(len); uart_puts(" bytes, sum "); puthex32(sum);
+    uart_puts(sum_rd == sum ? ", DDR3 read back OK\r\n" : ", DDR3 read back MISMATCH\r\n");
+    return len;
 }
 // copy n bytes from DDR3 (byte offset off) to a BRAM buffer
 static void ddr_copy(uint8_t *dst, uint32_t off, uint32_t n)
@@ -47,27 +73,39 @@ static void ddr_copy(uint8_t *dst, uint32_t off, uint32_t n)
     }
 }
 
-int main(void)
+static void cmd_keygen(void)
 {
-    UART_DIV = UART_DIVIDER;
-    GPIO = 1;
-    uart_puts("ML-DSA-44 Verify on Arty A7-35T, PicoRV32 + SHAKE / NTT / sampler accelerators\r\nREADY\r\n");
+    uint8_t seed[32];
+    for (int i = 0; i < 32; i++) seed[i] = uart_getc_block();
+    prof_expand = 0;
+    uint32_t t0 = cycles();
+    mldsa44_keygen(seed, pk, sk);
+    uint32_t dt = cycles() - t0;
+    for (int i = 0; i < 32; i++) seed[i] = 0;
+    have_key = 1;
+    uart_puts("PK "); puthex_bytes(pk, MLDSA44_PK_LEN); uart_puts("\r\n");
+    uart_puts("KEYGEN cycles "); putdec(dt); uart_puts(" (ExpandA "); putdec(prof_expand); uart_puts(")\r\n");
+}
 
-    uint32_t len = get_u32(), sum = 0;
-    if (len > MAX_FILE) { uart_puts("ERROR: file too large\r\n"); for (;;) ; }
-    for (uint32_t i = 0; i < len; i += 4) {
-        uint32_t w = 0;
-        for (uint32_t k = 0; k < 4 && i + k < len; k++) w |= (uint32_t)uart_getc_block() << (8 * k);
-        DDR3[i >> 2] = w;
-        sum += w;
-    }
-    // read the whole file back from DDR3 for the checksum, so a DDR3 error shows up here
-    uint32_t sum_rd = 0;
-    for (uint32_t i = 0; i < len; i += 4) sum_rd += DDR3[i >> 2];
-    uart_puts("GOT "); putdec(len); uart_puts(" bytes, sum "); puthex(sum);
-    uart_puts(sum_rd == sum ? ", DDR3 read back OK\r\n" : ", DDR3 read back MISMATCH\r\n");
+static void cmd_sign(void)
+{
+    static const uint8_t pre[2] = {0, 0}, rnd[32];       // M' = 0x00 || len(ctx) = 0 || M; deterministic
+    uint32_t len = receive_to_ddr3();
+    if (!have_key) { uart_puts("ERROR: no key, send K first\r\n"); return; }
+    prof_expand = prof_hash = 0;
+    uint32_t t0 = cycles();
+    uint32_t att = mldsa44_sign(sk, pre, 2, (const uint8_t *)DDR3, len, rnd, sig);
+    uint32_t dt = cycles() - t0;
+    if (!att) { uart_puts("ERROR: sign gave up\r\n"); return; }
+    uart_puts("SIG "); puthex_bytes(sig, MLDSA44_SIG_LEN); uart_puts("\r\n");
+    uart_puts("SIGN attempts "); putdec(att); uart_puts(", cycles "); putdec(dt);
+    uart_puts(" (ExpandA "); putdec(prof_expand); uart_puts(", H(tr||M') "); putdec(prof_hash); uart_puts(")\r\n");
+}
+
+static void cmd_test(void)
+{
+    receive_to_ddr3();
     GPIO = 2;
-
     uint32_t ncases = DDR3[0], off = 4, right = 0, total_cycles = 0, nvalid_cycles = 0;
     for (uint32_t n = 0; n < ncases; n++) {
         uint32_t tc = DDR3[off >> 2], expect = DDR3[(off + 4) >> 2], mlen = DDR3[(off + 8) >> 2];
@@ -104,5 +142,19 @@ int main(void)
     uart_puts(right == ncases ? "RESULT: PASS " : "RESULT: FAIL ");
     putdec(right); uart_putc('/'); putdec(ncases); uart_puts("\r\n");
     GPIO = right == ncases ? 0xF : 0x8;
-    for (;;) ;
+}
+
+int main(void)
+{
+    UART_DIV = UART_DIVIDER;
+    GPIO = 1;
+    uart_puts("ML-DSA-44 on Arty A7-35T, PicoRV32 + SHAKE / NTT / sampler accelerators\r\n");
+    for (;;) {
+        uart_puts("READY\r\n");
+        uint8_t c = uart_getc_block();
+        if (c == 'K') cmd_keygen();
+        else if (c == 'S') cmd_sign();
+        else if (c == 'T') cmd_test();
+        else { uart_puts("ERROR: unknown command\r\n"); }
+    }
 }

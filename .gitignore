@@ -17,9 +17,9 @@ soc/firmware/firmware.bin
 soc/firmware/firmware.hex
 # NIST ACVP vectors (14 MB), fetched by verify/get_acvp.sh
 verify/acvp/
-soc/fw_verify/firmware.elf
-soc/fw_verify/firmware.bin
-soc/fw_verify/firmware.hex
+soc/fw_mldsa/firmware.elf
+soc/fw_mldsa/firmware.bin
+soc/fw_mldsa/firmware.hex
 soc/reports_64k/
 # board build outputs
 board/build/
@@ -30,3 +30,5 @@ board/host/cases.bin
 board/fw/*.elf
 board/fw/*.bin
 board/fw/*.hex
+board/host/keys/
+board/host/demo/changed.txt

@@ -3,8 +3,8 @@
 #   make app.bin    ML-DSA Verify application, sent over UART by host/run_board.ps1
 #   make sim        app image for the simulation test bench (sim/): jump to 0x100 at address 0, fast UART
 RV      = riscv64-unknown-elf-
-VERIFY  = ../../soc/fw_verify/mldsa_verify.c
-DEPS    = board.h ../../soc/mldsa_regs.h ../../soc/fw_verify/mldsa_verify.h
+VERIFY  = ../../soc/fw_mldsa/mldsa44.c
+DEPS    = board.h ../../soc/mldsa_regs.h ../../soc/fw_mldsa/mldsa44.h
 BIN2HEX = python3 ../../soc/firmware/bin2hex.py
 WORDS   = 16384
 

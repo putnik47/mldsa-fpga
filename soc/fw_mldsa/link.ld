@@ -1,5 +1,5 @@
-/* 64 KB RAM at address 0: code, data, stack at the top */
-MEMORY { RAM (rwx) : ORIGIN = 0x00000000, LENGTH = 64K }
+/* 128 KB RAM at address 0: code, data, stack at the top */
+MEMORY { RAM (rwx) : ORIGIN = 0x00000000, LENGTH = 128K }
 SECTIONS
 {
     .text : { *(.text.start) *(.text*) *(.rodata*) *(.srodata*) } > RAM
