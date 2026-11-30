@@ -1,2 +1,4 @@
 * text=auto eol=lf
 *.sh text eol=lf
+# Generated NIST test vectors (soc/fw_mldsa/gen_vectors.py): not counted in GitHub language stats
+soc/fw_mldsa/vectors.h linguist-generated=true
