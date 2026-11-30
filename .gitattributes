@@ -2,3 +2,7 @@
 *.sh text eol=lf
 # Generated NIST test vectors (soc/fw_mldsa/gen_vectors.py): not counted in GitHub language stats
 soc/fw_mldsa/vectors.h linguist-generated=true
+# Board RTL is compiled as SystemVerilog (xvlog -sv in board/sim/run_board_sim.ps1)
+board/**/*.v linguist-language=SystemVerilog
+# Third-party: PicoSoC UART (Claire Xenia Wolf)
+board/rtl/simpleuart.v linguist-vendored=true
