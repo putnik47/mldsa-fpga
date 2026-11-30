@@ -1,19 +1,19 @@
 `timescale 1ns / 1ps
 
-// Внутренняя BRAM PicoRV32 вместе со «склейкой» шины — один модуль на
-// soc_top и тестбенч (sim/tb_core.v), чтобы проверялся ровно тот код,
-// что идёт в железо.
+// PicoRV32 on-chip BRAM together with its bus glue: one module for board_core
+// and the board testbench (sim/tb_board.v), so the simulation checks exactly
+// the code that goes into the FPGA.
 //
-// ZERO_WAIT = 0 — как в официальном picosoc.v: BRAM читает по mem_addr,
-//   ready регистрируется на такт позже mem_valid (1 такт ожидания на
-//   КАЖДОЕ обращение, включая выборку каждой инструкции).
-// ZERO_WAIT = 1 — через look-ahead интерфейс ядра: mem_la_read и
-//   mem_la_addr выставляются ровно за такт до mem_valid (picorv32.v:
-//   mem_addr <= mem_la_addr в том же фронте, где mem_valid <= 1), поэтому
-//   BRAM начинает чтение на такт раньше, и ready выдаётся комбинационно
-//   в первый же такт mem_valid. Запись идёт в такт mem_valid по mem_addr
-//   (в этот такт ядро в mem_state=2 и mem_la_read не выставляет — порт
-//   свободен).
+// ZERO_WAIT = 0: as in the official picosoc.v. The BRAM reads at mem_addr and
+//   ready is registered one cycle after mem_valid (one wait cycle on EVERY
+//   access, including every instruction fetch).
+// ZERO_WAIT = 1: uses the look-ahead interface of the core. mem_la_read and
+//   mem_la_addr are valid exactly one cycle before mem_valid (picorv32.v:
+//   mem_addr <= mem_la_addr on the same edge as mem_valid <= 1), so the BRAM
+//   starts the read one cycle earlier and ready is combinational in the first
+//   cycle of mem_valid. A write happens in the mem_valid cycle at mem_addr
+//   (in that cycle the core is in mem_state 2 and does not assert mem_la_read,
+//   so the port is free).
 module board_ram #(
     parameter integer WORDS     = 8192,
     parameter         INIT_FILE = "",
@@ -21,7 +21,7 @@ module board_ram #(
 ) (
     input  wire        clk,
     input  wire        mem_valid,
-    input  wire        mem_ready_any,   // общий mem_ready шины (для ZERO_WAIT=0)
+    input  wire        mem_ready_any,   // shared bus mem_ready (for ZERO_WAIT=0)
     input  wire [31:0] mem_addr,
     input  wire [31:0] mem_wdata,
     input  wire [3:0]  mem_wstrb,
@@ -62,8 +62,8 @@ module board_ram #(
     );
 
 `ifndef SYNTHESIS
-    // проверка ключевого допущения ZERO_WAIT: чтение из RAM всегда
-    // предварялось mem_la_read с тем же адресом в предыдущем такте
+    // checks the key assumption of ZERO_WAIT: every RAM read was preceded by
+    // mem_la_read with the same address in the previous cycle
     reg        la_q = 1'b0;
     reg [31:0] la_addr_q = 32'h0;
     reg        valid_q = 1'b0;

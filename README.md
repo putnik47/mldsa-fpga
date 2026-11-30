@@ -141,6 +141,7 @@ signs it as pure ML-DSA with an empty context and sends the signature), and `T` 
 ```
 powershell -File host\sign.ps1 -File host\demo\document.txt   # program, KeyGen, sign
 bash host/check_signature.sh host/demo/document.txt         # Python model and OpenSSL
+powershell -File host\check_signature.ps1 -File host\demo\document.txt   # the same check without bash
 ```
 
 ```
@@ -279,7 +280,12 @@ python3 host/make_cases.py                           # host/cases.bin, 30 NIST c
 powershell -File host\run_board.ps1 -Port COM4       # program, upload, run the NIST cases
 powershell -File host\sign.ps1 -File <file>          # KeyGen and sign a file on the board
 bash host/check_signature.sh <file>                  # check with the Python model and OpenSSL 3.5
+powershell -File host\check_signature.ps1 -File <file>   # the same check from PowerShell
 ```
+
+The Arty's FTDI chip shows two COM ports: the lower one (channel A) is JTAG, the higher one (channel B)
+is the UART. Use the higher one (`-Port`, default COM4); with the JTAG channel open, Vivado cannot
+program the board.
 
 ## License
 

@@ -39,18 +39,28 @@ if (-not (Test-Path $seedFile)) {
 $seed = [System.IO.File]::ReadAllBytes((Join-Path (Get-Location) $seedFile))
 $data = [System.IO.File]::ReadAllBytes((Resolve-Path $File))
 
+# Program the FPGA before the serial port is opened: with the port open, Vivado may not find the JTAG
+# target of the same FTDI chip. The boot loader prints BOOT and then waits for the application without
+# a time limit, so a missed BOOT line does no harm.
+if (-not $NoProgram) {
+    Write-Host "=== programming the FPGA ==="
+    & $vivado -mode batch -source program_fpga.tcl -nolog -nojournal -tclargs $BitFile | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "program_fpga.tcl failed" }
+}
 $sp = New-Object System.IO.Ports.SerialPort $Port, 115200, ([System.IO.Ports.Parity]::None), 8, ([System.IO.Ports.StopBits]::One)
 $sp.ReadTimeout = 1000
 $sp.WriteBufferSize = 65536
-$sp.Open()
+# right after programming the port can stay busy for a few seconds while Vivado closes the cable
+for ($try = 1; ; $try++) {
+    try { $sp.Open(); break }
+    catch { if ($try -ge 30) { throw }; Start-Sleep -Seconds 1 }
+}
 try {
     $sp.DiscardInBuffer()
     $seen = ""
     if (-not $NoProgram) {
-        Write-Host "=== programming the FPGA, sending the application ==="
-        & $vivado -mode batch -source program_fpga.tcl -nolog -nojournal -tclargs $BitFile | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "program_fpga.tcl failed" }
-        Wait-For $sp "BOOT" 15 ([ref]$seen)
+        Write-Host "=== sending the application ==="
+        Start-Sleep -Milliseconds 500
         $app = [System.IO.File]::ReadAllBytes((Join-Path (Get-Location) $AppBin))
         $sp.Write([byte[]]@(($app.Length -band 0xFF), (($app.Length -shr 8) -band 0xFF)), 0, 2)
         $sp.Write($app, 0, $app.Length)
@@ -86,7 +96,7 @@ try {
     $sigFile = (Resolve-Path $File).Path + ".sig"
     [System.IO.File]::WriteAllBytes($sigFile, $sig)
     Write-Host ([regex]::Match($seen, "SIGN attempts[^\r]*").Value)
-    Write-Host "signature: $sigFile"
+    Write-Host "signature: $File.sig"
 } finally {
     $sp.Close()
 }

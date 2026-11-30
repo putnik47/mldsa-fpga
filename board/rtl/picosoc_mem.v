@@ -1,10 +1,9 @@
 `timescale 1ns / 1ps
 
-// Однопортовая синхронная память (BRAM) для PicoRV32: адрес и запись — на
-// фронте clk, чтение регистровое (задержка 1 такт), как ожидает FSM ядра
-// (см. схему ram_ready в soc_top.v — она специально синхронизирована с этой
-// задержкой чтения). Схема — прямое повторение picosoc_mem из официального
-// примера проекта PicoRV32 (picosoc/picosoc.v).
+// Single-port synchronous memory (BRAM) for PicoRV32: address and write on the
+// clk edge, registered read (1 cycle latency), as the core's memory FSM expects
+// (the ready logic in board_ram.v is timed for this read latency). The same
+// circuit as picosoc_mem in the official PicoRV32 example (picosoc/picosoc.v).
 module picosoc_mem #(
     parameter integer WORDS     = 256,
     parameter         INIT_FILE = ""

@@ -1,39 +1,39 @@
 `timescale 1ns / 1ps
 
-// Аппаратный генератор трафика DDR3 — второй мастер ddr3_arbiter. По
-// духу — монитор пропускной способности и scoreboard из тестбенча HSSDRC,
-// только в железе: CPU задаёт область, паттерн и глубину конвейера, движок
-// гонит пакеты по 128 бит и сам меряет время в тактах ui_clk.
+// Hardware DDR3 traffic generator, the second master of ddr3_arbiter. In
+// spirit it is the bandwidth monitor and scoreboard of the HSSDRC testbench,
+// but in hardware: the CPU sets the region, pattern and pipeline depth, the
+// engine streams 128-bit packets and measures the time in ui_clk cycles.
 //
-//   FILL  — записать LEN пакетов паттерном pat(line, SEED);
-//   CHECK — прочитать LEN пакетов, сравнить с паттерном, посчитать
-//           ошибки (в пакетах) и запомнить адрес первой.
+//   FILL  - write LEN packets with the pattern pat(line, SEED);
+//   CHECK - read LEN packets, compare with the pattern, count the
+//           errors (in packets) and keep the address of the first one.
 //
-// MAXOUT ограничивает число чтений «в полёте» (1..32): MAXOUT=1 —
-// поведение старого адаптера «запрос — ждём ответ — следующий»,
-// MAXOUT=32 — полный конвейер. Сравнение CYCLES даёт выигрыш напрямую.
+// MAXOUT limits the number of reads in flight (1..32): MAXOUT=1 behaves
+// like a simple adapter (request, wait for the answer, next request),
+// MAXOUT=32 is the full pipeline. Comparing CYCLES shows the gain directly.
 //
-// Паттерн слова k (0..3) пакета line, т. е. CPU-адреса
+// Pattern of word k (0..3) of packet line, i.e. of the CPU address
 // DDR3_BASE + line*16 + k*4:   word = SEED ^ {k[1:0], 6'h2A, line[23:0]}
-// Уникален для каждого адреса — ловит алиасинг адресов.
+// Unique for every address, so it catches address aliasing.
 //
-// Регистры (CPU, база 0x0300_0000):
+// Registers (CPU, base 0x0300_0000):
 //   0x00 CTRL    write: [0]=start, [1]=op (0 FILL, 1 CHECK)
-//                read:  [0]=busy, [1]=done (с последнего старта)
-//   0x04 ADDR    байтовый адрес начала (внутри DDR3-окна, 16-байт выравн.)
-//   0x08 LEN     число пакетов по 16 байт
+//                read:  [0]=busy, [1]=done (since the last start)
+//   0x04 ADDR    start byte address (inside the DDR3 window, 16-byte aligned)
+//   0x08 LEN     number of 16-byte packets
 //   0x0C SEED
 //   0x10 MAXOUT  1..32
-//   0x14 ERRORS  (r) пакетов с ошибкой
-//   0x18 CYCLES  (r) тактов ui_clk от старта до последнего события
-//   0x1C FIRST   (r) CPU-адрес первого ошибочного пакета (0xFFFFFFFF — нет)
-//   0x20 C_HITS  (r) попаданий в кэш CPU (ddr3_adapter), счётчик с reset
-//   0x24 C_MISS  (r) промахов кэша CPU
-// CTRL write [2]=1 — сбросить кэш CPU (inv_all). Кэш сбрасывается и сам
-// по окончании каждой операции DMA. Старт ждёт (шина стоит), пока
-// отложенная запись CPU (hold = busy адаптера) не дойдёт до арбитра.
-// Пока busy=1, записи в регистры параметров игнорируются (они
-// квази-статичны для домена ui_clk).
+//   0x14 ERRORS  (r) packets with errors
+//   0x18 CYCLES  (r) ui_clk cycles from start to the last event
+//   0x1C FIRST   (r) CPU address of the first bad packet (0xFFFFFFFF: none)
+//   0x20 C_HITS  (r) CPU cache hits (ddr3_adapter), counter since reset
+//   0x24 C_MISS  (r) CPU cache misses
+// CTRL write [2]=1 invalidates the CPU cache (inv_all). The cache is also
+// invalidated at the end of every DMA operation. Start waits (the bus is
+// held) until a posted CPU write (hold = adapter busy) has reached the
+// arbiter. While busy=1, writes to the parameter registers are ignored (they
+// are quasi-static for the ui_clk domain).
 module ddr3_dma #(
     parameter [31:0] BASE = 32'h0300_0000
 ) (
@@ -48,7 +48,7 @@ module ddr3_dma #(
     output reg  [31:0] mem_rdata,
 
     input  wire        hold,        // ddr3_adapter.busy
-    output reg         inv_all = 1'b0, // импульс: сбросить кэш CPU
+    output reg         inv_all = 1'b0, // pulse: invalidate the CPU cache
     input  wire [31:0] c_hits,
     input  wire [31:0] c_miss,
 
@@ -77,7 +77,7 @@ module ddr3_dma #(
     endfunction
 
     // ---------------------------------------------------------------
-    // Домен CPU: регистры
+    // CPU domain: registers
     // ---------------------------------------------------------------
     wire       sel = mem_valid && (mem_addr[31:8] == BASE[31:8]);
     wire [3:0] ra  = mem_addr[5:2];
@@ -92,10 +92,10 @@ module ddr3_dma #(
     reg        done     = 1'b0;
     reg        start_tog = 1'b0;
     reg [31:0] res_err  = 32'h0, res_cyc = 32'h0, res_first = 32'h0;
-    // старт при незавершённой записи CPU — держим шину, пока hold не снимется
+    // start while a CPU write is pending: hold the bus until hold drops
     wire       stall = sel && wr && (ra == 4'd0) && mem_wdata[0] && !busy && hold;
 
-    // результаты из домена ui_clk (квази-статичны к моменту done)
+    // results from the ui_clk domain (quasi-static by the time of done)
     reg [31:0] u_err = 32'h0, u_cyc = 32'h0;
     reg [23:0] u_first = 24'h0;
     reg        u_has_err = 1'b0;
@@ -156,7 +156,7 @@ module ddr3_dma #(
     end
 
     // ---------------------------------------------------------------
-    // Домен ui_clk: сам движок
+    // ui_clk domain: the engine
     // ---------------------------------------------------------------
     reg s1=1'b0, s2=1'b0, last_seen=1'b0;
     always @(posedge ui_clk) begin s1 <= start_tog; s2 <= s1; end
@@ -164,11 +164,11 @@ module ddr3_dma #(
 
     reg        run      = 1'b0;
     reg        op       = 1'b0;
-    reg [23:0] iss_line = 24'h0;   // следующий пакет к выдаче
-    reg [24:0] iss_left = 25'h0;   // сколько ещё выдать
-    reg [24:0] rsp_left = 25'h0;   // сколько ещё ответов ждать (CHECK)
-    reg [23:0] exp_line = 24'h0;   // какой пакет должен прийти следующим
-    reg [5:0]  outst    = 6'h0;    // чтений «в полёте»
+    reg [23:0] iss_line = 24'h0;   // next packet to issue
+    reg [24:0] iss_left = 25'h0;   // packets left to issue
+    reg [24:0] rsp_left = 25'h0;   // responses still expected (CHECK)
+    reg [23:0] exp_line = 24'h0;   // packet expected next
+    reg [5:0]  outst    = 6'h0;    // reads in flight
     reg [31:0] seed     = 32'h0;
     reg [5:0]  maxout   = 6'd1;
 

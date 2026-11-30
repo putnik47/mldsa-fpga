@@ -1,24 +1,24 @@
 `timescale 1ps / 1ps
 
-// Поведенческая модель native-интерфейса MIG (app_*) для быстрой проверки
-// логики арбитра/мастеров — секунды вместо часов с настоящим MIG+DDR3.
+// Behavioural model of the MIG native interface (app_*) for fast checks of
+// the arbiter and the masters: seconds instead of hours with the real MIG+DDR3.
 //
-// Что моделируется (и что проверяется):
-//   * ui_clk 83.33 МГц, ui_clk_sync_rst, init_calib_complete с задержкой;
-//   * app_rdy / app_wdf_rdy случайно пропадают (backpressure);
-//   * данные записи можно подать раньше команды (как у MIG) — FIFO данных;
-//   * память как у DDR3 x16 BL8: адрес бёрста = app_addr[27:3], младшие
-//     3 бита при ЗАПИСИ игнорируются (как микросхема) — ненулевые биты
-//     дают ERROR, т. к. это признак неверного отображения адреса;
-//   * маска байтов: 1 = байт не пишется;
-//   * чтения возвращаются со случайной задержкой, но строго в порядке
-//     выдачи (как MIG с ORDERING="NORM"); когерентность read-after-write
-//     по одному адресу соблюдается (запись применяется при приёме).
+// What is modelled (and checked):
+//   * ui_clk 83.33 MHz, ui_clk_sync_rst, init_calib_complete after a delay;
+//   * app_rdy / app_wdf_rdy drop at random (backpressure);
+//   * write data may come before the command (as in MIG): a data FIFO;
+//   * memory like DDR3 x16 BL8: burst address = app_addr[27:3]; the 3 low
+//     bits are ignored on WRITE (as by the device), and non-zero bits give
+//     an ERROR because they mean a wrong address mapping;
+//   * byte mask: 1 = the byte is not written;
+//   * reads return after a random delay but strictly in issue order
+//     (as MIG with ORDERING="NORM"); read-after-write coherency on the same
+//     address holds (a write is applied when it is accepted).
 module mig_ui_model #(
     parameter integer SEED       = 1,
-    parameter integer RDY_PCT    = 75,   // % тактов с app_rdy=1
-    parameter integer WDF_PCT    = 80,   // % тактов с app_wdf_rdy=1
-    parameter integer LAT_MIN    = 12,   // мин. задержка чтения, тактов ui_clk
+    parameter integer RDY_PCT    = 75,   // % of cycles with app_rdy=1
+    parameter integer WDF_PCT    = 80,   // % of cycles with app_wdf_rdy=1
+    parameter integer LAT_MIN    = 12,   // min read latency, ui_clk cycles
     parameter integer LAT_RAND   = 16
 ) (
     output reg          ui_clk = 0,
@@ -37,24 +37,24 @@ module mig_ui_model #(
     output reg          app_rdy = 0,
     output reg          app_wdf_rdy = 0
 );
-    always #6000 ui_clk = ~ui_clk;   // 12 нс
+    always #6000 ui_clk = ~ui_clk;   // 12 ns
 
     integer seed = SEED;
     integer cyc = 0;
     integer errors = 0;
 
-    // память: ассоциативный массив по номеру бёрста
+    // memory: associative array indexed by burst number
     reg [127:0] mem [integer];
 
-    // FIFO данных записи
+    // write data FIFO
     reg [127:0] wq_d [0:63];
     reg [15:0]  wq_m [0:63];
     integer wq_wp = 0, wq_rp = 0;
-    // команды записи, ждущие данных
+    // write commands waiting for data
     integer     pw_addr [0:63];
     integer     pw_wp = 0, pw_rp = 0;
 
-    // очередь чтений
+    // read queue
     reg [127:0] rq_d [0:255];
     integer     rq_t [0:255];
     integer     rq_wp = 0, rq_rp = 0, rq_last_t = 0;
@@ -84,10 +84,10 @@ module mig_ui_model #(
         app_rd_data_valid <= 0;
 
         if (!ui_clk_sync_rst) begin
-            // --- приём данных записи ---
+            // --- accept write data ---
             if (app_wdf_wren && app_wdf_rdy) begin
                 if (!app_wdf_end) begin
-                    $display("%t MIG_MODEL ERROR: app_wdf_end=0 (ожидается 1 для 4:1 BL8)", $time);
+                    $display("%t MIG_MODEL ERROR: app_wdf_end=0 (expected 1 for 4:1 BL8)", $time);
                     errors = errors + 1;
                 end
                 wq_d[wq_wp % 64] = app_wdf_data;
@@ -95,14 +95,14 @@ module mig_ui_model #(
                 wq_wp = wq_wp + 1;
             end
 
-            // --- приём команды ---
+            // --- accept a command ---
             if (app_en && app_rdy) begin
                 if (!init_calib_complete) begin
-                    $display("%t MIG_MODEL ERROR: команда до init_calib_complete", $time);
+                    $display("%t MIG_MODEL ERROR: command before init_calib_complete", $time);
                     errors = errors + 1;
                 end
                 if (app_addr[2:0] != 3'b000) begin
-                    $display("%t MIG_MODEL ERROR: app_addr[2:0]=%0d != 0 (BL8: пакеты сольются)",
+                    $display("%t MIG_MODEL ERROR: app_addr[2:0]=%0d != 0 (BL8: packets would merge)",
                              $time, app_addr[2:0]);
                     errors = errors + 1;
                 end
@@ -110,14 +110,14 @@ module mig_ui_model #(
                     pw_addr[pw_wp % 64] = app_addr[27:3];
                     pw_wp = pw_wp + 1;
                 end else if (app_cmd == 3'b001) begin
-                    // сначала довыполняем записи, у которых уже есть данные
-                    // (иначе нарушили бы read-after-write)
+                    // first complete the writes that already have data
+                    // (otherwise read-after-write would break)
                     while (pw_rp < pw_wp && wq_rp < wq_wp) begin
                         apply_write(pw_addr[pw_rp % 64], wq_d[wq_rp % 64], wq_m[wq_rp % 64]);
                         pw_rp = pw_rp + 1; wq_rp = wq_rp + 1;
                     end
                     if (pw_rp != pw_wp) begin
-                        $display("%t MIG_MODEL ERROR: чтение при записи без данных", $time);
+                        $display("%t MIG_MODEL ERROR: read while a write has no data", $time);
                         errors = errors + 1;
                     end
                     lat = LAT_MIN + ({$random(seed)} % LAT_RAND);
@@ -127,34 +127,34 @@ module mig_ui_model #(
                     rq_wp = rq_wp + 1;
                     n_rd = n_rd + 1;
                     if (rq_wp - rq_rp > 32) begin
-                        $display("%t MIG_MODEL ERROR: > 32 чтений в полёте", $time);
+                        $display("%t MIG_MODEL ERROR: > 32 reads in flight", $time);
                         errors = errors + 1;
                     end
                 end else begin
-                    $display("%t MIG_MODEL ERROR: неизвестная команда %b", $time, app_cmd);
+                    $display("%t MIG_MODEL ERROR: unknown command %b", $time, app_cmd);
                     errors = errors + 1;
                 end
             end
 
-            // записи, для которых данные пришли позже команды
+            // writes whose data came after the command
             while (pw_rp < pw_wp && wq_rp < wq_wp) begin
                 apply_write(pw_addr[pw_rp % 64], wq_d[wq_rp % 64], wq_m[wq_rp % 64]);
                 pw_rp = pw_rp + 1; wq_rp = wq_rp + 1;
             end
             if (wq_wp - wq_rp > 2 && pw_rp == pw_wp) begin
-                // MIG допускает данные раньше команды, но не бесконечно
-                $display("%t MIG_MODEL ERROR: данных записи больше, чем команд", $time);
+                // MIG allows data before the command, but not without limit
+                $display("%t MIG_MODEL ERROR: more write data than commands", $time);
                 errors = errors + 1;
             end
 
-            // --- выдача прочитанных данных, по порядку ---
+            // --- return read data, in order ---
             if (rq_rp < rq_wp && rq_t[rq_rp % 256] <= cyc) begin
                 app_rd_data       <= rq_d[rq_rp % 256];
                 app_rd_data_valid <= 1;
                 rq_rp = rq_rp + 1;
             end
 
-            // --- случайный backpressure ---
+            // --- random backpressure ---
             app_rdy     <= ({$random(seed)} % 100) < RDY_PCT;
             app_wdf_rdy <= ({$random(seed)} % 100) < WDF_PCT;
         end

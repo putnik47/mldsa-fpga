@@ -1,9 +1,9 @@
 `timescale 1ns / 1ps
 
-// Держит eth_rstn в 0 не менее ~10 мс после того, как MMCM залочился,
-// как того требует datasheet PHY при подаче питания/такта.
+// Holds rstn_out low for at least ~10 ms after the MMCM has locked.
+// Here it drives the MIG system reset (board_top.v, u_ddr3_rst).
 module reset_gen #(
-    parameter integer HOLD_CYCLES = 1_050_000  // ~10.5 мс при 100 МГц
+    parameter integer HOLD_CYCLES = 1_050_000  // ~10.5 ms at 100 MHz
 ) (
     input  wire clk,
     input  wire locked_in,

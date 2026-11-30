@@ -1,39 +1,40 @@
 `timescale 1ns / 1ps
 
-// Мост PicoRV32 -> порт 0 ddr3_arbiter с мини-кэшем.
+// Bridge PicoRV32 -> port 0 of ddr3_arbiter with a small cache.
 //
-// Кэш (домен CPU, CLK100MHZ — попадание НЕ пересекает границу доменов):
-//   * direct-mapped, 2^IDX строк по 16 байт (= один 128-битный пакет DDR3),
-//     по умолчанию 256 строк = 4 КБ; данные — в BRAM (4 банка по 32 бита с
-//     побайтовой записью), теги — в BRAM, биты valid — в триггерах, чтобы
-//     сбрасывать весь кэш за один такт;
-//   * чтение: попадание — ответ через 2 такта после mem_valid; промах —
-//     пакет целиком читается из DDR3, кладётся в кэш, CPU получает слово;
-//   * запись: write-through без allocate. Если строка в кэше — она
-//     обновляется по wstrb; в DDR3 запись уходит ВСЕГДА. Запись
-//     «отложенная» (posted): CPU получает ready сразу, как только запрос
-//     передан в домен ui_clk, и не ждёт ответа арбитра. Следующий промах
-//     или следующая запись ждут, пока предыдущая транзакция не уйдёт
-//     (busy) — порядок обращений CPU к DDR3 сохраняется;
-//   * когерентность с DMA: inv_all (импульс) обнуляет все valid. Его
-//     подаёт ddr3_dma по окончании любой операции и по команде программы.
-//     Если inv_all пришёл во время подкачки строки, строка CPU отдаётся,
-//     но в кэше НЕ помечается валидной (могла быть прочитана до записи DMA);
-//   * busy наружу — чтобы DMA не стартовал, пока отложенная запись CPU ещё
-//     не дошла до арбитра.
+// Cache (CPU domain, CLK100MHZ: a hit does NOT cross the clock domains):
+//   * direct-mapped, 2^IDX lines of 16 bytes (= one 128-bit DDR3 packet),
+//     256 lines = 4 KB by default; data in BRAM (4 banks of 32 bits with
+//     byte writes), tags in BRAM, valid bits in flip-flops so the whole
+//     cache can be invalidated in one cycle;
+//   * read: a hit answers 2 cycles after mem_valid; on a miss the whole
+//     packet is read from DDR3, put into the cache, and the CPU gets its word;
+//   * write: write-through, no allocate. If the line is cached it is
+//     updated by wstrb; the write ALWAYS goes to DDR3. Writes are posted:
+//     the CPU gets ready as soon as the request is handed to the ui_clk
+//     domain and does not wait for the arbiter. The next miss or write
+//     waits until the previous transaction has left (busy), so the order of
+//     CPU accesses to DDR3 is kept;
+//   * coherency with the DMA: inv_all (a pulse) clears all valid bits.
+//     ddr3_dma sends it at the end of every operation and on a software
+//     command. If inv_all arrives while a line is being filled, the word is
+//     given to the CPU but the line is NOT marked valid (it may have been
+//     read before the DMA write);
+//   * busy goes out so the DMA does not start while a posted CPU write has
+//     not yet reached the arbiter.
 //
-// Отображение адреса: окно 256 МБ с базы DDR3_BASE. mem_addr[3:2] — слово
-// в пакете, mem_addr[27:4] — номер пакета (line), из них [IDX+3:4] —
-// индекс строки кэша, [27:IDX+4] — тег. Перевод line -> app_addr делает
-// арбитр.
+// Address mapping: a 256 MB window from DDR3_BASE. mem_addr[3:2] is the word
+// in the packet, mem_addr[27:4] the packet number (line); of these,
+// [IDX+3:4] is the cache index and [27:IDX+4] the tag. The arbiter converts
+// line -> app_addr.
 //
-// CDC: toggle-синхронизатор, как в mii_tx/mii_rx/eth_periph. Поля tx_*
-// квази-статичны: меняются только при busy=0.
+// CDC: toggle synchronizer. The tx_* fields are quasi-static: they change
+// only while busy=0.
 module ddr3_adapter #(
     parameter [31:0] DDR3_BASE = 32'h1000_0000,
-    parameter integer IDX      = 8            // 2^IDX строк кэша
+    parameter integer IDX      = 8            // 2^IDX cache lines
 ) (
-    input  wire        clk,       // CLK100MHZ — домен CPU
+    input  wire        clk,       // CLK100MHZ, CPU domain
     input  wire        resetn,
 
     input  wire        mem_valid,
@@ -43,8 +44,8 @@ module ddr3_adapter #(
     output wire        mem_ready,
     output wire [31:0] mem_rdata,
 
-    input  wire        inv_all,     // импульс: сбросить весь кэш
-    output reg         busy,        // транзакция CPU в домене ui_clk ещё не завершена
+    input  wire        inv_all,     // pulse: invalidate the whole cache
+    output reg         busy,        // a CPU transaction in the ui_clk domain is not finished yet
     output reg  [31:0] hit_cnt,
     output reg  [31:0] miss_cnt,
 
@@ -67,7 +68,7 @@ module ddr3_adapter #(
     wire ddr3_sel = mem_valid && (mem_addr[31:28] == DDR3_BASE[31:28]);
 
     // ---------------------------------------------------------------
-    // Память кэша
+    // Cache memory
     // ---------------------------------------------------------------
     reg [31:0]     d0 [0:LINES-1];
     reg [31:0]     d1 [0:LINES-1];
@@ -76,16 +77,16 @@ module ddr3_adapter #(
     reg [TAGW-1:0] tag_ram [0:LINES-1];
     reg [LINES-1:0] valid = {LINES{1'b0}};
 
-    // порт чтения: адрес — прямо с шины (в такт mem_valid), выход — в C_LOOK
+    // read port: address straight from the bus (in the mem_valid cycle), output in C_LOOK
     wire [IDX-1:0] r_idx = mem_addr[IDX+3:4];
     reg  [31:0]    q0, q1, q2, q3;
     reg  [TAGW-1:0] tag_q;
     reg             valid_q;
 
-    // порт записи
+    // write port
     reg  [IDX-1:0] w_idx;
-    reg  [3:0]     w_lane_en;      // какие 32-битные слова пишем
-    reg  [3:0]     w_be;           // байты внутри слова
+    reg  [3:0]     w_lane_en;      // which 32-bit words are written
+    reg  [3:0]     w_be;           // bytes inside the word
     reg  [127:0]   w_data;
     reg            w_tag_en;
     reg  [TAGW-1:0] w_tag;
@@ -108,7 +109,7 @@ module ddr3_adapter #(
     end
 
     // ---------------------------------------------------------------
-    // Домен CPU: FSM кэша
+    // CPU domain: cache FSM
     // ---------------------------------------------------------------
     localparam C_IDLE = 3'd0, C_LOOK = 3'd1, C_WWAIT = 3'd2, C_MWAIT = 3'd3, C_FILL = 3'd4;
     reg [2:0]  cs = C_IDLE;
@@ -121,7 +122,7 @@ module ddr3_adapter #(
     wire [IDX-1:0]  lat_idx = lat_line[IDX-1:0];
     wire [TAGW-1:0] lat_tag = lat_line[23:IDX];
 
-    // транзакция в домен ui_clk (квази-статична, пока busy)
+    // transaction to the ui_clk domain (quasi-static while busy)
     reg         start_tog = 1'b0;
     reg  [23:0] tx_line   = 24'h0;
     reg  [1:0]  tx_lane   = 2'h0;
@@ -133,8 +134,8 @@ module ddr3_adapter #(
     reg  [31:0] rdata_reg   = 32'h0;
     reg         mem_ready_r = 1'b0;
 
-    reg          done_toggle = 1'b0;   // домен ui_clk
-    reg  [127:0] rd_line     = 128'h0; // домен ui_clk, квази-статичен к done
+    reg          done_toggle = 1'b0;   // ui_clk domain
+    reg  [127:0] rd_line     = 128'h0; // ui_clk domain, quasi-static by done
 
     reg d_ff1=1'b0, d_ff2=1'b0, d_ff2_d=1'b0;
     always @(posedge clk) begin
@@ -258,7 +259,7 @@ module ddr3_adapter #(
     assign mem_rdata = rdata_reg;
 
     // ---------------------------------------------------------------
-    // Домен ui_clk: запрос в арбитр
+    // ui_clk domain: request to the arbiter
     // ---------------------------------------------------------------
     reg s_ff1=1'b0, s_ff2=1'b0;
     always @(posedge ui_clk) begin
