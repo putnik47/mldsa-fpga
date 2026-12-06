@@ -1,12 +1,21 @@
-# cocotb test for shake.sv: whole sponge in hardware, compared with hashlib.
+# cocotb test for shake.sv: whole sponge in hardware (SHAKE128/256, SHA3-256/512), compared with hashlib.
 # Random gaps on the input (in_valid) and random back-pressure on the output (out_ready).
 import hashlib, random
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, ClockCycles
 
-LENGTHS = [0, 1, 7, 8, 9, 135, 136, 137, 167, 168, 169, 336, 500]
-OUTLEN = 300   # bytes; more than one rate block, so squeeze also permutes
+LENGTHS = [0, 1, 7, 8, 9, 71, 72, 73, 135, 136, 137, 143, 144, 145, 167, 168, 169, 336, 500]
+OUTLEN = 300   # bytes for SHAKE; more than one rate block, so squeeze also permutes
+NAMES = {0: "SHAKE128", 1: "SHAKE256", 2: "SHA3-256", 3: "SHA3-512"}
+
+
+def reference(mode, msg):
+    if mode == 0:
+        return hashlib.shake_128(msg).digest(OUTLEN)
+    if mode == 1:
+        return hashlib.shake_256(msg).digest(OUTLEN)
+    return (hashlib.sha3_256 if mode == 2 else hashlib.sha3_512)(msg).digest()
 
 
 async def setup(dut):
@@ -60,11 +69,11 @@ async def run_one(dut, mode, msg, rng):
     dut.start.value = 1
     await RisingEdge(dut.clk)
     dut.start.value = 0
-    rx = cocotb.start_soon(receive(dut, (OUTLEN + 7) // 8, rng))
+    ref = reference(mode, msg)
+    rx = cocotb.start_soon(receive(dut, (len(ref) + 7) // 8, rng))
     await send(dut, msg, rng)
-    out = (await rx)[:OUTLEN]
-    ref = (hashlib.shake_256 if mode else hashlib.shake_128)(msg).digest(OUTLEN)
-    assert out == ref, f"SHAKE{256 if mode else 128} mismatch, message length {len(msg)}"
+    out = (await rx)[:len(ref)]
+    assert out == ref, f"{NAMES[mode]} mismatch, message length {len(msg)}"
 
 
 @cocotb.test()
@@ -99,3 +108,33 @@ async def test_restart(dut):
     await ClockCycles(dut.clk, 40)           # now squeezing, nobody reads
     await run_one(dut, 1, b"abc", rng)
     dut._log.info("restart OK")
+
+
+@cocotb.test()
+async def test_sha3_256(dut):
+    """SHA3-256 (pad 0x06, 136-byte rate)"""
+    await setup(dut)
+    rng = random.Random(6)
+    for n in LENGTHS:
+        await run_one(dut, 2, bytes(rng.getrandbits(8) for _ in range(n)), rng)
+    dut._log.info("SHA3-256 matches hashlib for %d lengths", len(LENGTHS))
+
+
+@cocotb.test()
+async def test_sha3_512(dut):
+    """SHA3-512 (pad 0x06, 72-byte rate)"""
+    await setup(dut)
+    rng = random.Random(7)
+    for n in LENGTHS:
+        await run_one(dut, 3, bytes(rng.getrandbits(8) for _ in range(n)), rng)
+    dut._log.info("SHA3-512 matches hashlib for %d lengths", len(LENGTHS))
+
+
+@cocotb.test()
+async def test_mode_mix(dut):
+    """All four modes back to back in random order, as ML-KEM firmware uses them"""
+    await setup(dut)
+    rng = random.Random(8)
+    for _ in range(40):
+        await run_one(dut, rng.randrange(4), bytes(rng.getrandbits(8) for _ in range(rng.choice(LENGTHS))), rng)
+    dut._log.info("40 hashes with random modes match hashlib")

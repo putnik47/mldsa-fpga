@@ -1,4 +1,6 @@
-// SHAKE128 / SHAKE256 (FIPS 202) with 64-bit stream interfaces.
+// SHAKE128 / SHAKE256 and SHA3-256 / SHA3-512 (FIPS 202) with 64-bit stream interfaces.
+// The SHA3 modes differ only in the pad byte (0x06 instead of 0x1F) and the rate; the output is the
+// same endless stream, the reader takes the first 32 (SHA3-256) or 64 (SHA3-512) bytes.
 // Input:  words of 8 bytes, little-endian; only the last word may be partial (in_bytes 0..8).
 //         An empty message is one word with in_last=1, in_bytes=0.
 // Output: endless stream of 64-bit words until the next start.
@@ -12,7 +14,7 @@ module shake (
     input  logic        clk,
     input  logic        rst,
     input  logic        start,       // pulse: clear state, begin a new message
-    input  logic        mode,        // 0 = SHAKE128 (rate 168 B), 1 = SHAKE256 (rate 136 B)
+    input  logic [1:0]  mode,        // 0 SHAKE128 (rate 168 B), 1 SHAKE256 (136 B), 2 SHA3-256 (136 B), 3 SHA3-512 (72 B)
     input  logic        in_valid,
     input  logic [63:0] in_data,
     input  logic [3:0]  in_bytes,    // valid bytes in the last word
@@ -27,44 +29,50 @@ module shake (
 
     logic [1599:0] st, nxt;
     logic [4:0]    rnd, widx;         // round counter, word index inside the block
-    logic          md;                // latched mode
-    logic          pend1f;            // the 0x1F pad byte still has to go into the next word
+    logic [1:0]    md;                // latched mode
+    logic          pendpad;           // the pad byte still has to go into the next word
 
-    wire [4:0] rw   = md ? 5'd17 : 5'd21;    // rate in 64-bit words
+    wire [4:0] rw    = (md == 2'd0) ? 5'd21 : (md == 2'd3) ? 5'd9 : 5'd17;   // rate in 64-bit words
     wire       lastw = (widx == rw - 1);     // current word is the last one of the block
+    wire [7:0] pad   = md[1] ? 8'h06 : 8'h1F; // domain bits + first padding bit: SHA3 01, SHAKE 1111
 
     keccak_round u_round (.st(st), .rnd(rnd), .nxt(nxt));
 
-    // Rate lanes rotate by one; lane 0 (XOR word w) moves to the last rate lane (16 or 20).
-    function automatic logic [1599:0] shift(input logic [1599:0] s, input logic [63:0] w, input logic m);
+    // Rate lanes rotate by one; lane 0 (XOR word w) moves to the last rate lane (8, 16 or 20).
+    function automatic logic [1599:0] shift(input logic [1599:0] s, input logic [63:0] w, input logic [1:0] m);
         logic [63:0] l [25];
         logic [63:0] o [25];
         for (int i = 0; i < 25; i++) l[i] = s[64*i +: 64];
         o = l;
-        for (int i = 0; i < 16; i++) o[i] = l[i+1];
-        if (m) begin                          // SHAKE256: 17 rate lanes
-            o[16] = l[0] ^ w;
-        end else begin                        // SHAKE128: 21 rate lanes
-            for (int i = 16; i < 20; i++) o[i] = l[i+1];
-            o[20] = l[0] ^ w;
+        for (int i = 0; i < 8; i++) o[i] = l[i+1];
+        if (m == 2'd3) begin                  // SHA3-512: 9 rate lanes
+            o[8] = l[0] ^ w;
+        end else begin
+            for (int i = 8; i < 16; i++) o[i] = l[i+1];
+            if (m != 2'd0) begin              // SHAKE256, SHA3-256: 17 rate lanes
+                o[16] = l[0] ^ w;
+            end else begin                    // SHAKE128: 21 rate lanes
+                for (int i = 16; i < 20; i++) o[i] = l[i+1];
+                o[20] = l[0] ^ w;
+            end
         end
         for (int i = 0; i < 25; i++) shift[64*i +: 64] = o[i];
     endfunction
 
-    // Last input word: keep the valid bytes and add the 0x1F pad byte right after them.
-    function automatic logic [63:0] last_word(input logic [63:0] d, input logic [3:0] n);
+    // Last input word: keep the valid bytes and add the pad byte right after them.
+    function automatic logic [63:0] last_word(input logic [63:0] d, input logic [3:0] n, input logic [7:0] p);
         for (int i = 0; i < 8; i++)
-            last_word[8*i +: 8] = (i < int'(n)) ? d[8*i +: 8] : ((i == int'(n)) ? 8'h1F : 8'h00);
+            last_word[8*i +: 8] = (i < int'(n)) ? d[8*i +: 8] : ((i == int'(n)) ? p : 8'h00);
     endfunction
 
     localparam logic [63:0] PAD_END = 64'h80 << 56;   // 0x80 in the last byte of the block
 
     logic [63:0] w_in;
     always_comb begin
-        w_in = in_last ? last_word(in_data, in_bytes) : in_data;
+        w_in = in_last ? last_word(in_data, in_bytes, pad) : in_data;
         if (in_last && in_bytes != 4'd8 && lastw) w_in = w_in ^ PAD_END;
     end
-    wire [63:0] w_pad = (pend1f ? 64'h1F : 64'h0) ^ (lastw ? PAD_END : 64'h0);
+    wire [63:0] w_pad = (pendpad ? {56'h0, pad} : 64'h0) ^ (lastw ? PAD_END : 64'h0);
 
     assign in_ready  = (fsm == ABSORB);
     assign out_valid = (fsm == SQUEEZE);
@@ -74,12 +82,12 @@ module shake (
         if (rst) begin
             fsm <= IDLE;
         end else if (start) begin
-            st <= '0; widx <= '0; md <= mode; pend1f <= 1'b0; fsm <= ABSORB;
+            st <= '0; widx <= '0; md <= mode; pendpad <= 1'b0; fsm <= ABSORB;
         end else begin
             case (fsm)
                 ABSORB: if (in_valid) begin
                     st     <= shift(st, w_in, md);
-                    pend1f <= in_last && (in_bytes == 4'd8);   // full last word: 0x1F goes into the next one
+                    pendpad <= in_last && (in_bytes == 4'd8);  // full last word: the pad byte goes into the next one
                     if (lastw) begin
                         widx <= '0; rnd <= '0; fsm <= PERM;
                         after <= !in_last ? ABSORB : (in_bytes == 4'd8) ? PADF : SQUEEZE;
@@ -90,7 +98,7 @@ module shake (
                 end
                 PADF: begin                                    // remaining words of the final block
                     st     <= shift(st, w_pad, md);
-                    pend1f <= 1'b0;
+                    pendpad <= 1'b0;
                     if (lastw) begin
                         widx <= '0; rnd <= '0; after <= SQUEEZE; fsm <= PERM;
                     end else begin

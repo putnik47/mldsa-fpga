@@ -7,7 +7,7 @@
 //   0x00_0000  poly CTRL   W: bit8 start, bits1:0 op (0 NTT, 1 INTT, 2 PWM)   R: bit0 busy, bit1 done (sticky)
 //   0x00_0004  poly SEL    0 = RAM A, 1 = RAM B for the coefficient window
 //   0x00_1000  poly coefficient window, word i = coefficient i (idle only)
-//   0x10_0000  shake CTRL  W: bit0 start, bit1 mode (0 SHAKE128, 1 SHAKE256)
+//   0x10_0000  shake CTRL  W: bit0 start, bits2:1 mode (0 SHAKE128, 1 SHAKE256, 2 SHA3-256, 3 SHA3-512)
 //   0x10_0004  shake IN_LO, 0x10_0008 IN_HI
 //   0x10_000C  shake PUSH  W: bits3:0 bytes, bit8 last  (push IN_HI:IN_LO)
 //   0x10_0010  shake STAT  R: bit0 in_ready, bit1 out_valid
@@ -53,7 +53,8 @@ module mldsa_accel #(
         .ext_rdata(p_rdata));
 
     // ---------------- shake ----------------
-    logic        s_start, s_mode, s_in_valid, s_in_last, s_in_ready, s_out_valid, s_out_ready;
+    logic        s_start, s_in_valid, s_in_last, s_in_ready, s_out_valid, s_out_ready;
+    logic [1:0]  s_mode;
     logic [3:0]  s_in_bytes;
     logic [63:0] s_in_data, s_out_data;
 
@@ -80,7 +81,7 @@ module mldsa_accel #(
         if (p_done) p_done_sticky <= 1'b1;
 
         if (rst) begin
-            coef_wait <= 1'b0; p_done_sticky <= 1'b0; p_sel <= 1'b0; p_op <= '0; s_mode <= 1'b0;
+            coef_wait <= 1'b0; p_done_sticky <= 1'b0; p_sel <= 1'b0; p_op <= '0; s_mode <= '0;
         end else if (req) begin
             case (blk)
                 2'd0: begin
@@ -109,7 +110,7 @@ module mldsa_accel #(
                 2'd1: begin
                     if (is_write) begin
                         case (addr[4:2])
-                            3'd0: begin s_start <= wdata[0]; s_mode <= wdata[1]; end
+                            3'd0: begin s_start <= wdata[0]; s_mode <= wdata[2:1]; end
                             3'd1: s_in_data[31:0]  <= wdata;
                             3'd2: s_in_data[63:32] <= wdata;
                             3'd3: begin s_in_bytes <= wdata[3:0]; s_in_last <= wdata[8]; s_in_valid <= 1'b1; end
