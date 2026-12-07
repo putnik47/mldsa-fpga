@@ -1,36 +1,45 @@
-# ML-DSA building blocks on FPGA
+# ML-DSA and ML-KEM on FPGA
 
-Hardware building blocks for ML-DSA (FIPS 204, formerly CRYSTALS-Dilithium), the NIST post-quantum
-signature standard, written in SystemVerilog and verified with cocotb against Python reference models.
-Target board: Digilent Arty A7-35T (Xilinx Artix-7 XC7A35T).
+Hardware accelerators for the two NIST post-quantum standards, ML-DSA (FIPS 204, signatures, formerly
+CRYSTALS-Dilithium) and ML-KEM (FIPS 203, key encapsulation, formerly CRYSTALS-Kyber), written in
+SystemVerilog, verified with cocotb against Python reference models and NIST ACVP vectors, and running on a
+Digilent Arty A7-35T (Xilinx Artix-7 XC7A35T) with a RISC-V CPU.
 
-Status: **ML-DSA-44 KeyGen, Sign and Verify run on the Arty A7-35T board.** Verify passes all 30 NIST
-ACVP sigVer vectors (about 15 ms per valid signature at 100 MHz). A document signed on the board
-(`board/host/demo/`) verifies in OpenSSL 3.5, and the board signature is byte for byte the deterministic
-signature OpenSSL makes from the same key seed. In simulation, KeyGen and Sign match the NIST keyGen and
-sigGen vectors byte for byte. The arithmetic, hashing and sampling cores, the RISC-V SoC that drives them
-and the board SoC with DDR3 are verified against Python reference models and NIST vectors.
+Status:
 
-```
-                 +-----------------------------------------------+
-                 |  soc.sv                                       |
- firmware.hex -> |  PicoRV32 (RV32IM) --- bus ---+-- RAM 16/64 KB|
-                 |                               +-- console     |
-                 |                               +-- poly_arith  |  NTT / INTT / pointwise multiply
-                 |                               +-- shake       |  SHAKE128/256, SHA3-256/512
-                 |                               +-- rej_sampler |  SHAKE128 -> coefficients of A
-                 +-----------------------------------------------+
-```
-
-The three accelerators sit behind one bus slave, `soc/mldsa_accel.sv`, at 0x0400_0000. The same module is
-used in the simulation SoC above and in the board SoC (`board/`), which adds a UART boot loader and DDR3:
+- **ML-KEM-768 KeyGen, Encaps and Decaps run on the board and interoperate with OpenSSL 3.5** in both
+  directions, including implicit rejection of a modified ciphertext: 3.1 ms, 4.5 ms and 6.1 ms at 100 MHz.
+  The same hardware runs ML-KEM-512 and ML-KEM-1024 (a firmware build option); in simulation all three
+  parameter sets match the NIST keyGen and encapDecap vectors byte for byte.
+- **ML-DSA-44 KeyGen, Sign and Verify run on the board.** Verify passes all 30 NIST ACVP sigVer vectors
+  (7.5 ms per valid signature on average). A document signed on the board (`board/host/demo/`) verifies in
+  OpenSSL 3.5, and the board signature is byte for byte the deterministic signature OpenSSL makes from the
+  same key seed.
+- The CPU is VexRiscv (5-stage pipeline, caches). The first version used PicoRV32, which is kept in the
+  simulation SoC for comparison: VexRiscv needs about 3x fewer cycles for the same firmware.
 
 ```
- PicoRV32 --+-- BRAM 64 KB (boot loader + application)
-  RV32IM    +-- UART 115200 -------------------- laptop: host/run_board.ps1
-            +-- mldsa_accel (poly, shake, rej_sampler)
-            +-- ddr3_adapter + 4 KB cache --+
-            +-- ddr3_dma (traffic test) ----+-- ddr3_arbiter -- MIG -- DDR3L 256 MB
+                 +--------------------------------------------------+
+                 |  soc.sv (PicoRV32) or soc_vex.sv (VexRiscv)      |
+ firmware.hex -> |  RV32IM CPU --- bus ---+-- RAM                   |
+                 |                        +-- console               |
+                 |                        +-- mldsa_accel.sv:       |
+                 |                             shake        SHAKE128/256, SHA3-256/512 (both standards)
+                 |                             poly_arith   ML-DSA: NTT / INTT / pointwise, q = 8380417
+                 |                             rej_sampler  ML-DSA: SHAKE128 -> coefficients of A
+                 |                             kem_poly     ML-KEM: NTT / INTT / BaseCaseMultiply, q = 3329
+                 |                             kem_sampler  ML-KEM: SHAKE128 -> coefficients of A
+                 +--------------------------------------------------+
+```
+
+All accelerators sit behind one bus slave, `soc/mldsa_accel.sv`, and share the SHAKE core. The same
+module is used in the simulation SoCs and in the board SoC (`board/`), which adds a UART boot loader and DDR3:
+
+```
+ VexRiscv --+-- BRAM 64 KB (boot loader + application)
+  RV32IM    +-- UART 115200 ------------------------- laptop: host/*.ps1, OpenSSL 3.5
+  I$ / D$   +-- mldsa_accel (shake, poly_arith, rej_sampler, kem_poly, kem_sampler)
+            +-- ddr3_wb_bridge -- ddr3_arbiter -- MIG -- DDR3L 256 MB
 ```
 
 ## Blocks
@@ -39,20 +48,25 @@ used in the simulation SoC above and in the board SoC (`board/`), which adds a U
 |---|---|---|
 | Keccak round | `keccak/keccak_round.sv` | One combinational Keccak-f[1600] round (theta, rho, pi, chi, iota) |
 | Keccak-f[1600] | `keccak/keccak_f1600.sv` | Full permutation, one round per clock, 24 cycles |
-| SHAKE / SHA3 | `keccak/shake.sv` | SHAKE128 / SHAKE256 and SHA3-256 / SHA3-512 (for ML-KEM) sponge with 64-bit valid/ready input and output streams, lane-shifting rate |
-| NTT | `ntt/ntt.sv` | Forward NTT, n = 256, q = 8380417, one Cooley-Tukey butterfly |
-| Polynomial unit | `ntt/poly_arith.sv` | NTT, inverse NTT (Gentleman-Sande, scaled by 256^-1) and pointwise multiply sharing one multiplier |
-| Sampler | `keccak/rej_sampler.sv` | RejNTTPoly (FIPS 204 Algorithm 30): cuts the SHAKE128 stream into 3-byte groups, keeps z < q and writes 256 coefficients straight into the polynomial unit memory |
-| Accelerator slave | `soc/mldsa_accel.sv` | The three accelerators and their registers as one PicoRV32 bus slave; register map in the file header and in `soc/mldsa_regs.h` |
-| SoC | `soc/soc.sv`, `soc/soc_ram.sv` | Simulation SoC: PicoRV32, RAM in block RAM, console, `mldsa_accel` |
-| Board SoC | `board/rtl/` | Arty A7-35T: PicoRV32, 64 KB BRAM, UART boot loader, DDR3 through MIG with an arbiter and a CPU cache, `mldsa_accel` |
-| Firmware | `soc/firmware/` | C code that drives the accelerators and checks the results itself |
+| SHAKE / SHA3 | `keccak/shake.sv` | SHAKE128 / SHAKE256 (both standards) and SHA3-256 / SHA3-512 (ML-KEM H and G) sponge with 64-bit valid/ready input and output streams, lane-shifting rate |
+| NTT | `ntt/ntt.sv` | ML-DSA forward NTT, n = 256, q = 8380417, one Cooley-Tukey butterfly |
+| ML-DSA polynomial unit | `ntt/poly_arith.sv` | NTT, inverse NTT (Gentleman-Sande, scaled by 256^-1) and pointwise multiply sharing one multiplier |
+| ML-DSA sampler | `keccak/rej_sampler.sv` | RejNTTPoly (FIPS 204 Algorithm 30): cuts the SHAKE128 stream into 3-byte groups, keeps z < q and writes 256 coefficients straight into the polynomial unit memory |
+| ML-KEM polynomial unit | `kem/kem_poly.sv` | NTT (7 layers), inverse NTT (scaled by 128^-1 = 3303) and BaseCaseMultiply (FIPS 203 Algorithms 9 to 12), q = 3329, one multiplier, Barrett reduction |
+| ML-KEM sampler | `kem/kem_sampler.sv` | SampleNTT (FIPS 203 Algorithm 7): the SHAKE128 stream as 12-bit candidates, keeps d < q, writes 256 coefficients into `kem_poly` memory |
+| Accelerator slave | `soc/mldsa_accel.sv` | All accelerators and their registers as one bus slave; register map in the file header and in `soc/mldsa_regs.h` |
+| SoC | `soc/soc.sv`, `soc/soc_vex.sv` | Simulation SoCs: PicoRV32 or VexRiscv, RAM in block RAM, console, `mldsa_accel` |
+| Board SoC | `board/rtl/` | Arty A7-35T: VexRiscv, 64 KB BRAM, UART boot loader, DDR3 through MIG with an arbiter, `mldsa_accel` |
 | ML-DSA firmware | `soc/fw_mldsa/` | ML-DSA-44 KeyGen, Sign and Verify (FIPS 204 Algorithms 6, 7, 8) in C on the accelerators (`mldsa44.c`, shared by the simulation and the board) |
-| Board firmware | `board/fw/` | Boot loader; application with three UART commands: KeyGen from a seed, sign a file, verify the NIST cases (files go to DDR3) |
-| Python model | `verify/mldsa44.py` | ML-DSA-44 KeyGen, Sign and Verify written from FIPS 204, checked against NIST ACVP |
+| ML-KEM firmware | `soc/fw_mlkem/` | ML-KEM KeyGen, Encaps and Decaps (FIPS 203 Algorithms 16, 17, 18) and the key checks in C on the accelerators (`mlkem.c`, shared by the simulation and the board); parameter set chosen at build time |
+| Board firmware | `board/fw/` | Boot loader; ML-DSA application (KeyGen, sign a file, verify the NIST cases from DDR3); ML-KEM application (KeyGen, Encaps, Decaps over the UART) |
+| Self-test firmware | `soc/firmware/` | C code that drives the accelerators and checks the results itself |
+| Python models | `verify/mldsa44.py`, `verify/mlkem.py` | ML-DSA-44 and ML-KEM (all three parameter sets) written from FIPS 204 / 203, checked against NIST ACVP and OpenSSL |
 
-Modular reduction uses the shape of the modulus instead of a divider: q = 2^23 - 2^13 + 1, so
-2^23 = 2^13 - 1 (mod q) and a product of up to 47 bits is reduced with shifts and additions in three passes.
+Modular reduction: for ML-DSA, q = 2^23 - 2^13 + 1, so 2^23 = 2^13 - 1 (mod q) and a product of up to
+47 bits is reduced with shifts and additions in three passes. For ML-KEM, q = 3329 has no such shape, so
+`kem_poly` uses Barrett reduction with m = floor(2^25 / q) = 10079 and one conditional subtraction;
+`kem/kem_ref.py` checks it for every input below 2^25.
 
 ## Verification
 
@@ -61,36 +75,125 @@ Every block is checked against an independent reference:
 - `ntt/mldsa_ref.py`: FIPS 204 Algorithms 41 and 42 in Python. It checks itself first: a product computed
   through NTT, pointwise multiply and inverse NTT must equal the schoolbook product in Z_q[X]/(X^256 + 1),
   `intt(ntt(a)) == a`, and the RTL reduction steps must equal `a * b % q` on 200 000 pairs.
+- `verify/mlkem.py`: FIPS 203 in Python, self-checked the same way (NTT product = schoolbook, compression
+  error bounds), then against NIST ACVP and against OpenSSL 3.5 as an independent implementation.
 - Keccak round constants and rotation offsets in the Python model are derived from the FIPS 202 algorithms,
-  not copied from the same tables as the RTL.
-- SHAKE results are compared with Python `hashlib`.
+  not copied from the same tables as the RTL. SHAKE and SHA3 results are compared with Python `hashlib`.
+- The ML-KEM tests were checked by injecting bugs into the model, the RTL and the firmware (for example
+  arithmetic and sampler errors in the RTL, swapped matrix indexes, an inverted implicit-rejection mask):
+  every injected bug made a test fail.
 
 | Test | Checks | Result |
 |---|---|---|
 | `keccak/test_keccak.py` | 21 permutations vs Python model; SHAKE128 (sponge in Python, permutation in RTL) vs hashlib | PASS |
 | `keccak/test_shake.py` | SHAKE128, SHAKE256, SHA3-256 and SHA3-512 vs hashlib, 19 message lengths including 0 and every rate boundary (71-73, 135-137, 143-145, 167-169 bytes), random input gaps and output back-pressure, restart in the middle of squeezing, 40 hashes with random modes back to back | PASS |
-| `ntt/test_ntt.py` | Forward NTT: zero, delta, all q-1, ramp and 10 random polynomials | PASS |
-| `ntt/test_poly.py` | NTT, INTT, pointwise multiply separately; full product a*b vs schoolbook | PASS |
+| `ntt/test_ntt.py` | ML-DSA forward NTT: zero, delta, all q-1, ramp and 10 random polynomials | PASS |
+| `ntt/test_poly.py` | ML-DSA NTT, INTT, pointwise multiply separately; full product a*b vs schoolbook | PASS |
 | `keccak/test_sampler.py` | 24 SHAKE128 seeds vs the Python ExpandA; 6 synthetic streams with about 40 % rejected groups (z = q, z = q - 1, bit 23 set), random input gaps | PASS |
-| `soc/test_soc.py` | Firmware on PicoRV32: SHAKE128("abc"), SHAKE256 of 200 bytes, polynomial product; vectors generated by Python | PASS |
+| `kem/test_kem_poly.py` | ML-KEM NTT, INTT, BaseCaseMultiply vs the model; full product vs schoolbook; ML-KEM-768 K-PKE.KeyGen with every NTT and product in hardware gives the model's encapsulation key | PASS |
+| `kem/test_kem_sampler.py` | SampleNTT on SHAKE128(rho &#124;&#124; j &#124;&#124; i) for random rho vs the model; synthetic streams with about 40 % rejects; the 256th coefficient as the first half of a group; restart in the middle of a polynomial | PASS |
+| `soc/test_soc.py` | Self-test firmware on PicoRV32: SHAKE128("abc"), SHAKE256 of 200 bytes, polynomial product; vectors generated by Python | PASS |
 | `verify/acvp_check.py` | Python ML-DSA-44 model vs NIST ACVP: keyGen 25, sigGen 60 (deterministic and randomised), sigVer 30 | 0 failures |
-| `verify/acvp_check_kem.py` | Python ML-KEM model (work in progress: ML-KEM is being added) vs NIST ACVP, all three parameter sets: keyGen, encapsulation, decapsulation of valid and modified ciphertexts, key checks; 240 cases | 0 failures |
+| `verify/acvp_check_kem.py` | Python ML-KEM model vs NIST ACVP, all three parameter sets: keyGen, encapsulation, decapsulation of valid and modified ciphertexts, key checks; 240 cases | 0 failures |
 | `verify/openssl_check_kem.py` | Python ML-KEM-768 model vs OpenSSL 3.5: same public key from a seed, shared secret in both directions, same implicit-rejection key for a modified ciphertext; 20 keys | 0 failures |
-| `soc/test_mldsa.py` | ML-DSA firmware on PicoRV32: NIST keyGen tcId 1, 2 (pk and sk); sigGen tcId 2, 110, 182 (external with context, internal, hedged); sign + verify round trip; 7 sigVer cases (3 valid, 4 modified) | all match NIST |
-| `board/sim/tb_board.v` | Whole board SoC in xsim with a behavioural MIG model: 2 NIST cases sent over the UART into DDR3, checksum read back, verified | PASS |
+| `soc/test_mldsa.py` | ML-DSA firmware on PicoRV32 and on VexRiscv: NIST keyGen tcId 1, 2 (pk and sk); sigGen tcId 2, 110, 182 (external with context, internal, hedged); sign + verify round trip; 7 sigVer cases (3 valid, 4 modified) | all match NIST |
+| `soc/test_mlkem.py` | ML-KEM firmware on PicoRV32 and on VexRiscv, ML-KEM-512, 768 and 1024: per parameter set 2 NIST keyGen (ek and dk), 2 encapsulation (key and ciphertext), 4 decapsulation (2 valid, 2 modified ciphertexts), 4 key checks, and a round trip where a changed ciphertext must give J(z &#124;&#124; c) | all match NIST |
+| `board/sim/tb_board.v` | Whole board SoC (VexRiscv, DDR3 bridge and arbiter) in xsim with a behavioural MIG model: 2 NIST cases sent over the UART into DDR3, checksum read back, verified | PASS |
 | Arty A7-35T board | All 30 ML-DSA-44 sigVer cases from NIST ACVP sent over the UART, log in `board/host/board_log.txt` | 30/30 as expected |
-| Arty A7-35T board + OpenSSL 3.5.7 | KeyGen and Sign of `board/host/demo/document.txt` on the board; checked with the Python model and OpenSSL (`board/host/check_signature.sh`) | same key and signature as OpenSSL |
+| Arty A7-35T board + OpenSSL 3.5.7 | ML-DSA: KeyGen and Sign of `board/host/demo/document.txt` on the board, checked with the Python model and OpenSSL (`board/host/check_signature.sh`) | same key and signature as OpenSSL |
+| Arty A7-35T board + OpenSSL 3.5.7 | ML-KEM-768 (`board/host/kem_demo.ps1`), 3 keys: same key from the same seed, OpenSSL encap / board decap, board encap / OpenSSL decap, modified ciphertext; log in `board/host/kem_board_log.txt` | 12/12 checks |
 
-Cycle counts (not pipelined, 6 cycles per butterfly or element):
+Accelerator cycle counts (not pipelined):
 
 | Operation | Cycles |
 |---|---|
 | Keccak-f[1600] | 24 |
-| NTT | 6 145 |
-| Inverse NTT | 7 681 |
-| Pointwise multiply | 1 537 |
-| Polynomial product (NTT + PWM + INTT) | 15 363 |
-| Same product run from firmware, including data transfer | 62 589 |
+| ML-DSA NTT / inverse NTT / pointwise multiply (6 cycles per butterfly or element) | 6 145 / 7 681 / 1 537 |
+| ML-DSA polynomial product (NTT + PWM + INTT) | 15 363 |
+| Same product run from PicoRV32 firmware, including data transfer | 62 589 |
+| ML-KEM NTT / inverse NTT (7 cycles per butterfly) | 6 273 / 8 065 |
+| ML-KEM BaseCaseMultiply (17 cycles per pair: five products, three reductions) | 2 177 |
+| ML-KEM SampleNTT, one polynomial, when SHAKE never stalls | 366 |
+
+## ML-KEM
+
+`soc/fw_mlkem/mlkem.c` implements FIPS 203 KeyGen_internal, Encaps_internal and Decaps_internal and the
+input checks of sections 7.2 and 7.3. The hardware is the same for ML-KEM-512, 768 and 1024: the parameter
+sets differ only in how often the firmware calls each block, so `MLKEM_K = 2, 3 or 4` is a build option.
+
+- **In hardware:** every hash (G = SHA3-512, H = SHA3-256, J and PRF = SHAKE256, XOF = SHAKE128),
+  SampleNTT, and every NTT, inverse NTT and BaseCaseMultiply.
+- **On the CPU:** the CBD sampling (it needs only a few bits per coefficient), Compress / Decompress,
+  ByteEncode / ByteDecode and the additions.
+- **Matrix A is never stored.** Products run column by column: the vector polynomial of column j is loaded
+  into `kem_poly` RAM B once, then each entry A[i][j] is sampled by `kem_sampler` straight into RAM A,
+  multiplied there and added to the accumulator.
+- **Implicit rejection without a branch:** Decaps compares the re-encrypted ciphertext with the received
+  one by OR-ing all byte differences, turns the result into an all-ones or all-zeros mask and selects
+  between K' and J(z || c) with it.
+
+Cycles of the same firmware on the two simulation SoCs (128 KB RAM) and time on the board:
+
+| | PicoRV32 | VexRiscv | VexRiscv on the board |
+|---|---|---|---|
+| ML-KEM-512 KeyGen / Encaps / Decaps | 0.76 M / 1.03 M / 1.40 M | 0.22 M / 0.33 M / 0.45 M | |
+| ML-KEM-768 KeyGen / Encaps / Decaps | 0.99 M / 1.34 M / 1.84 M | 0.31 M / 0.45 M / 0.61 M | 3.08 ms / 4.45 ms / 6.08 ms |
+| ML-KEM-1024 KeyGen / Encaps / Decaps | 1.41 M / 1.82 M / 2.49 M | 0.45 M / 0.62 M / 0.82 M | |
+
+On VexRiscv, ML-KEM-768 Decaps spends 0.28 M cycles in the polynomial unit including data transfer and
+14 K in SampleNTT; the rest is the CPU work listed above and pushing data into SHAKE.
+
+### On the board, against OpenSSL
+
+`board/fw/kem_main.c` takes three UART commands: `G` + d || z (KeyGen, dk stays in the board BRAM),
+`E` + ek + m (Encaps after the modulus check of ek) and `D` + c (Decaps). `board/host/kem_demo.ps1`
+runs rounds with a fresh random seed. OpenSSL makes its key pair from the same seed
+(`genpkey -pkeyopt hexseed:...`), so both sides hold the same key and every result can be compared:
+
+```
+powershell -File host\kem_demo.ps1 -Rounds 3
+```
+
+```
+ML-KEM-768 on Arty A7-35T, VexRiscv + SHAKE / NTT / sampler accelerators
+=== round 1 ===
+OK    board KeyGen(seed) ek = OpenSSL ek from the same seed
+OK    OpenSSL encap -> board decap: same shared secret
+OK    one bit of byte 779 of c flipped: board key = OpenSSL key = J(z || c'), not the real secret
+OK    board encap -> OpenSSL decap: same shared secret
+...
+=== board timing, CPU at 100 MHz (average of 3) ===
+KEYGEN    307,621 cycles = 3.08 ms
+ENCAPS    444,989 cycles = 4.45 ms
+DECAPS    607,570 cycles = 6.08 ms
+RESULT: PASS (12 checks)
+```
+
+The board cycle counts are within 0.3 % of the simulation SoC. The implicit-rejection key is also checked
+against SHAKE256(z || c') computed by OpenSSL.
+
+## PicoRV32 and VexRiscv
+
+The first SoC used PicoRV32, a small multi-cycle core. The firmware spends most of its time on CPU work
+(packing, sampling, register accesses to the accelerators), so the CPU matters: VexRiscv from my
+[arty35t-vexriscv](https://github.com/putnik47/arty35t-vexriscv) project (the LiteX "standard" variant:
+RV32IM, 5-stage pipeline, 4 KB instruction and data caches, Wishbone buses) runs the same C code with
+about 3x fewer cycles:
+
+| Simulation SoC | PicoRV32 | VexRiscv | |
+|---|---|---|---|
+| ML-KEM-768 Decaps | 1.84 M | 0.61 M | 3.0x |
+| ML-DSA-44 KeyGen | 1.93 M | 0.69 M | 2.8x |
+| ML-DSA-44 Sign, tcId 110 (1 attempt) | 3.34 M | 1.31 M | 2.6x |
+| ML-DSA-44 Sign, tcId 182 (13 attempts) | 26.1 M | 9.67 M | 2.7x |
+| ML-DSA-44 Verify, tcId 11 | 1.75 M | 0.63 M | 2.8x |
+
+`soc/soc_vex.sv` has the same ports as `soc/soc.sv`, so the cocotb tests run on both
+(`make -C soc CPU=vex FW=mlkem`). Two details of this core variant: addresses with bit 31 set are uncached
+IO, so the accelerators are at 0x8400_0000 instead of 0x0400_0000; and the `cycle` CSR reads as 0, so the
+SoC has a memory-mapped cycle counter. The firmware gets both from `soc/mldsa_regs.h` when built with
+`-DCPU_VEX`. The accelerators keep their simple valid/ready slave interface; Wishbone is only between the
+core and its memory and IO.
 
 ## ML-DSA-44 Verify on the SoC
 
@@ -104,7 +207,8 @@ Test vectors come from NIST ACVP (`verify/get_acvp.sh` downloads them). `soc/fw_
 picks 7 sigVer, 2 keyGen and 3 sigGen cases, checks that the Python model gives the NIST result on each of them and writes
 `vectors.h`; the generated file is committed, so the firmware builds without the download.
 
-Cycles on the simulation SoC (PicoRV32 with the default multiplier and shifter, RAM with one wait state):
+Cycles on the PicoRV32 simulation SoC (default multiplier and shifter, RAM with one wait state), before and
+after the hardware sampler:
 
 | | CPU sampling of A (first version) | `rej_sampler` |
 |---|---|---|
@@ -126,19 +230,14 @@ hashing and for ExpandS / ExpandMask, `rej_sampler` for A, the polynomial unit f
 The CPU unpacks and packs keys and signatures, runs the bounded samplers, Decompose, MakeHint and the norm
 checks of the rejection loop. The simulation test compares SHAKE256 of the generated pk, sk and signature
 with the NIST values, so the full expected keys do not need to be in the firmware image.
-
-| Simulation SoC | Cycles |
-|---|---|
-| KeyGen | 1.93 M |
-| Sign, first attempt (tcId 110) | 3.34 M |
-| each further attempt of the rejection loop | about 2 M |
-| Sign, tcId 182 (13 attempts) | 26.1 M |
+Sign cycles depend mostly on the number of attempts of the rejection loop (see the table above).
 
 ## Signing a file on the board
 
-The board firmware takes three commands over the UART: `K` + 32-byte seed (KeyGen, the secret key stays
-in the board BRAM, the board sends the public key), `S` + length + file (the file goes to DDR3, the board
-signs it as pure ML-DSA with an empty context and sends the signature), and `T` for the NIST test below.
+The ML-DSA board application takes three commands over the UART: `K` + 32-byte seed (KeyGen, the secret
+key stays in the board BRAM, the board sends the public key), `S` + length + file (the file goes to DDR3,
+the board signs it as pure ML-DSA with an empty context and sends the signature), and `T` for the NIST
+test below.
 
 ```
 powershell -File host\sign.ps1 -File host\demo\document.txt   # program, KeyGen, sign
@@ -146,40 +245,39 @@ bash host/check_signature.sh host/demo/document.txt         # Python model and O
 powershell -File host\check_signature.ps1 -File host\demo\document.txt   # the same check without bash
 ```
 
+On VexRiscv:
+
 ```
-KEYGEN cycles 1422100 (ExpandA 64528)
+KEYGEN cycles 684766 (ExpandA 28046)
 GOT 193 bytes, sum 0xb32712ba, DDR3 read back OK
-SIGN attempts 9, cycles 13381905 (ExpandA 580752, H(tr||M') 25866)
+SIGN attempts 1, cycles 1326514 (ExpandA 28626, H(tr||M') 9852)
 
 OK    public key from the board = Python KeyGen(seed)
 OK    Python Verify accepts the board signature
 OK    board signature = Python deterministic Sign, byte for byte
 OK    Python Verify rejects the document with one bit changed
---- OpenSSL 3.5.7
-OK    openssl verifies the board signature with the board public key
-OK    openssl key from the same seed has the same public key
-OK    openssl deterministic signature = board signature, byte for byte
 ```
 
-KeyGen takes 14 ms and this signature 134 ms (9 attempts). `board/host/demo/` has the document, its
-signature and the public key, so anyone can check it:
+KeyGen takes 6.8 ms and a signature 13 ms per attempt of the rejection loop (the number of attempts
+depends on the key and the message). `board/host/demo/` has a document signed on the board (with the earlier
+PicoRV32 build), its signature and the public key, so anyone can check it:
 
 ```
 openssl pkeyutl -verify -pubin -inkey pk.pem -rawin -in document.txt -sigfile document.txt.sig
 ```
 
-This is a demo, not a security token: the key seed comes from the laptop, the key is in plain BRAM, and
-there is no protection against side-channel or fault attacks.
+These are demos, not a security token: the key seeds come from the laptop, the keys are in plain BRAM,
+and there is no protection against side-channel or fault attacks.
 
 ## Running on the Arty A7-35T
 
-`board/` holds a board SoC based on my earlier [arty35t-picorv32](https://github.com/putnik47/arty35t-picorv32)
-project (CPU, BRAM, UART boot loader, DDR3 arbiter, cache and traffic DMA; the copied DDR3 files keep their
-original comments in Russian), without its Ethernet MAC and with `mldsa_accel` added. The core
-(`board_core.v`) is separate from the clocking and the MIG IP (`board_top.v`), so the same core runs in
-xsim with a behavioural MIG model.
+`board/` holds a board SoC built from two of my earlier projects: the VexRiscv core, its Wishbone bus
+structure and the DDR3 bridge from [arty35t-vexriscv](https://github.com/putnik47/arty35t-vexriscv), and the
+UART boot loader and DDR3 arbiter from [arty35t-picorv32](https://github.com/putnik47/arty35t-picorv32),
+without Ethernet and with `mldsa_accel` added. The core (`board_core.v`) is separate from the clocking and
+the MIG IP (`board_top.v`), so the same core runs in xsim with a behavioural MIG model.
 
-The 30 NIST cases (240 KB) do not fit in the BRAM, so they go to DDR3:
+The 30 NIST ML-DSA cases (about 250 KB) do not fit in the BRAM, so they go to DDR3:
 
 1. `host/make_cases.py` builds the case file from the ACVP JSON (M' for the external interface is built
    here) and checks every case with the Python model first.
@@ -188,22 +286,21 @@ The 30 NIST cases (240 KB) do not fit in the BRAM, so they go to DDR3:
    verifies it, one line per case on the UART.
 
 ```
-GOT 239724 bytes, sum 0xacc0cc45, DDR3 read back OK
-tcId 1: rejected (expected), cycles 1851481 (ExpandA 65200, H(pk)+H(tr||M') 720859, A*z 210256)
+ML-DSA-44 on Arty A7-35T, VexRiscv + SHAKE / NTT / sampler accelerators
+GOT 260232 bytes, sum 0xe7e6c9c1, DDR3 read back OK
+tcId 9: rejected (expected), cycles 729641 (ExpandA 29263, H(pk)+H(tr||M') 170039, A*z 103524)
 ...
-tcId 116: accepted (expected), cycles 1378077 (ExpandA 65200, H(pk)+H(tr||M') 247193, A*z 210256)
-valid signatures: average 1479703 cycles = 14797 us at 100 MHz
+tcId 120: accepted (expected), cycles 816310 (ExpandA 29236, H(pk)+H(tr||M') 256107, A*z 103524)
+valid signatures: average 754128 cycles = 7541 us at 100 MHz
 RESULT: PASS 30/30
 ```
 
-Full log: `board/host/board_log.txt`. The board CPU has the fast multiplier, the barrel shifter and
-zero-wait BRAM, so it is faster than the simulation SoC: 1.25 M to 1.92 M cycles per verify, 14.8 ms on
-average for a valid signature. tcId 11 takes 1 306 585 cycles in the xsim run of `board_core` and on the
-board, the same number to the cycle. The case file goes over the UART in 20 s.
+Full log: `board/host/board_log.txt`. With PicoRV32 the same test took 14.8 ms per valid signature
+(the ACVP file has since been regenerated by NIST, so the case set is not exactly the same).
 
-The time now goes to hashing the public key and the message (the CPU pushes them into SHAKE byte by byte,
-0.12 M to 0.79 M cycles) and to copying polynomials (0.21 M). A DMA that feeds SHAKE and the polynomial unit
-from memory is the next step.
+The time now goes mostly to hashing the public key and the message (the CPU pushes them into SHAKE byte by
+byte) and to copying polynomials to and from the accelerators. A DMA that feeds SHAKE and the polynomial
+units from memory is the next step.
 
 ## Implementation results
 
@@ -213,20 +310,27 @@ Vivado 2024.2, out-of-context place and route, XC7A35T speed grade -1L, 100 MHz 
 |---|---|---|---|---|---|
 | Keccak-f[1600] | 2 809 | 1 607 | 0 | 0 | 2.03 ns |
 | SHAKE128/256, SHA3-256/512 | 3 331 | 1 619 | 0 | 0 | 1.97 ns |
-| NTT | 289 | 114 | 1.5 | 2 | 2.25 ns |
-| Polynomial unit (NTT, INTT, PWM) | 553 | 149 | 2 | 2 | 0.79 ns |
+| ML-DSA NTT | 289 | 114 | 1.5 | 2 | 2.25 ns |
+| ML-DSA polynomial unit (NTT, INTT, PWM) | 553 | 149 | 2 | 2 | 0.79 ns |
 | rej_sampler (inside the SoC) | 124 | 90 | 0 | 0 | |
-| Whole SoC, 16 KB RAM | 5 552 (27 %) | 3 059 | 6 | 2 | 1.62 ns |
-| Whole SoC, 64 KB RAM (Verify) | 5 543 (27 %) | 3 054 | 18 (36 %) | 2 | 1.65 ns |
+| ML-KEM polynomial unit (NTT, INTT, BaseCaseMultiply) | 631 | 165 | 1.5 | 3 | 0.20 ns |
+| kem_sampler | 150 | 86 | 0 | 0 | 4.7 ns |
+| Whole SoC, PicoRV32, 16 KB RAM (ML-DSA and ML-KEM) | 6 468 (31 %) | 3 292 | 7.5 | 5 | 0.32 ns |
+| Whole SoC, PicoRV32, 64 KB RAM | 6 475 (31 %) | 3 294 | 19.5 (39 %) | 5 | 0.64 ns |
+| Whole SoC, VexRiscv, 64 KB RAM (`soc/synth_vex.tcl`) | 6 581 (32 %) | 3 533 | 24.5 (49 %) | 9 | 0.21 ns |
 
 Arty A7-35T board SoC, full implementation with the MIG IP and the board constraints
 (`board/build_bitstream.tcl`, 0 critical warnings):
 
 | Design | LUT | FF | BRAM | DSP | Worst slack |
 |---|---|---|---|---|---|
-| Whole board | 11 579 (56 %) | 8 066 | 20.5 (41 %) | 6 | 1.19 ns |
-| of which ML-DSA accelerators | 4 426 | 1 970 | 1 | 2 | |
+| Whole board | 11 729 (56 %) | 7 956 | 24.5 (49 %) | 9 | 0.54 ns |
+| of which VexRiscv | 1 797 | 1 278 | 5 | 4 | |
+| of which accelerators (ML-DSA and ML-KEM) | 5 298 | 2 189 | 3.5 | 5 | |
+| of which ML-KEM only (kem_poly, kem_sampler) | 718 | 211 | 1.5 | 3 | |
 | of which MIG DDR3 controller | 4 315 | 3 550 | 0 | 0 | |
+
+Adding ML-KEM to an ML-DSA design costs about 720 LUTs, because the SHAKE core, the largest block, is shared.
 
 ### Optimisation pass
 
@@ -237,16 +341,19 @@ same cycle counts and all tests still passing:
 |---|---|---|
 | SHAKE wrote and read the state with variable indexes (`st[64*widx]`, `st[8*pad_byte]`), which became wide multiplexers and held the critical path | Lane shifting: input is always XORed into lane 0 and output is always read from lane 0; the rate lanes rotate by one per word and are back in order after a full block; padding is added word by word | 6 308 &rarr; 3 166 LUT, slack 0.35 &rarr; 2.77 ns |
 | The SoC RAM used a byte-enable write inside the bus `case` statement, so Vivado built about 2 000 LUTs of distributed RAM | Separate `soc_ram` module in the block RAM template style; the bus takes the read data from it one cycle later, as before | RAM in 4 RAMB36 tiles |
-| Polynomial unit: RAM output &rarr; `sub_mod` (compare, subtract, mux) &rarr; DSP input was the critical path | The INTT operand is `a + q - b` (range 1 to 2q - 1) without the compare; the reduction after the multiplier was widened from 46 to 47 bits and removes the extra q. The Python reference checks the wider range on 200 000 extra pairs | Slack 0.10 &rarr; 0.79 ns, no extra cycle |
-| Whole SoC | | 10 851 &rarr; 5 346 LUT (52 % &rarr; 26 %), slack 0.31 &rarr; 1.75 ns |
+| ML-DSA polynomial unit: RAM output &rarr; `sub_mod` (compare, subtract, mux) &rarr; DSP input was the critical path | The INTT operand is `a + q - b` (range 1 to 2q - 1) without the compare; the reduction after the multiplier was widened from 46 to 47 bits and removes the extra q. The Python reference checks the wider range on 200 000 extra pairs | Slack 0.10 &rarr; 0.79 ns, no extra cycle |
+| Whole SoC (ML-DSA only) | | 10 851 &rarr; 5 346 LUT (52 % &rarr; 26 %), slack 0.31 &rarr; 1.75 ns |
+
+The ML-KEM polynomial unit uses the same INTT trick (`(q - zeta) * (a + q - b)`), and its gamma ROM output
+is registered before the multiplier: without that register the ROM-to-DSP path failed timing by 0.1 ns.
 
 Still open:
 
-- **Data transfer dominates** the firmware-driven product (62 589 cycles vs 15 363 in the accelerator):
-  the CPU copies 1 280 coefficients one word at a time. A DMA or keeping vectors in accelerator memory is
-  the next step for speed (the sampler already removed the copy of A).
-- **NTT throughput**: one butterfly every 6 cycles. A pipelined butterfly with banked coefficient memory
-  would reach one butterfly per cycle (about 1 030 cycles per NTT).
+- **Data transfer dominates** the firmware-driven products: the CPU copies coefficients one word at a time.
+  A DMA or keeping vectors in accelerator memory is the next step for speed (the samplers already removed
+  the copy of A).
+- **NTT throughput**: one butterfly every 6 or 7 cycles. A pipelined butterfly with banked coefficient memory
+  would reach one butterfly per cycle (about 1 000 cycles per NTT).
 
 ## Roadmap
 
@@ -254,8 +361,10 @@ Still open:
 2. ~~Hardware sampler for A.~~ Done.
 3. ~~Run on the Arty A7-35T with UART and DDR3.~~ Done, 30/30 NIST cases.
 4. ~~Sign and KeyGen on the board, signatures checked with OpenSSL 3.5.~~ Done.
-5. DMA from memory into SHAKE and the polynomial unit.
-6. Key seed from an on-chip entropy source instead of the laptop.
+5. ~~ML-KEM (FIPS 203): all three parameter sets on the same hardware, board demo against OpenSSL 3.5.~~ Done.
+6. ~~VexRiscv instead of PicoRV32.~~ Done, about 3x fewer cycles.
+7. DMA from memory into SHAKE and the polynomial units.
+8. Key seeds from an on-chip entropy source instead of the laptop.
 
 ## Running
 
@@ -263,26 +372,30 @@ Requirements: Verilator 5.036 or newer, Python 3 with cocotb 2.x, `riscv64-unkno
 (Ubuntu: `apt install gcc-riscv64-unknown-elf`).
 
 ```
-./run_all.sh                 # all tests
-verify/get_acvp.sh && python3 verify/acvp_check.py   # Python model vs NIST ACVP (downloads 14 MB)
-make -C soc/fw_mldsa && make -C soc FW=mldsa         # KeyGen, Sign, Verify firmware on the SoC
-make -C keccak TOP=rej_sampler                       # sampler tests
-make -C keccak TOP=shake                             # one test group
+./run_all.sh                 # all tests (both CPUs, all ML-KEM parameter sets)
+verify/get_acvp.sh && python3 verify/acvp_check.py   # Python ML-DSA model vs NIST ACVP (downloads 17 MB)
+python3 verify/acvp_check_kem.py                     # Python ML-KEM model vs NIST ACVP
+python3 verify/openssl_check_kem.py                  # Python ML-KEM model vs OpenSSL 3.5
+make -C soc/fw_mldsa && make -C soc FW=mldsa         # ML-DSA KeyGen, Sign, Verify firmware on PicoRV32
+make -C soc/fw_mlkem && make -C soc FW=mlkem K=3     # ML-KEM-768 (K=2: 512, K=4: 1024) on PicoRV32
+make -C soc CPU=vex FW=mlkem K=3                     # the same on VexRiscv
+make -C kem TOP=kem_sampler                          # one block's tests
 vivado -mode batch -source synth_shake.tcl           # from keccak/, out-of-context P&R
 ```
 
 Board (from `board/`; Vivado 2024.2 on Windows, firmware built with the same RISC-V gcc):
 
 ```
-make -C fw all sim                                   # boot loader, application, simulation image
+make -C fw all sim                                   # boot loader, ML-DSA and ML-KEM applications, simulation image
 powershell -File sim\run_board_sim.ps1               # whole board SoC in xsim, 2 NIST cases
 vivado -mode batch -source create_project.tcl        # project and MIG IP
 vivado -mode batch -source build_bitstream.tcl       # bitstream, reports in reports/
 python3 host/make_cases.py                           # host/cases.bin, 30 NIST cases (needs verify/get_acvp.sh)
-powershell -File host\run_board.ps1 -Port COM4       # program, upload, run the NIST cases
-powershell -File host\sign.ps1 -File <file>          # KeyGen and sign a file on the board
+powershell -File host\run_board.ps1 -Port COM4       # program, upload, run the NIST ML-DSA cases
+powershell -File host\sign.ps1 -File <file>          # ML-DSA KeyGen and sign a file on the board
 bash host/check_signature.sh <file>                  # check with the Python model and OpenSSL 3.5
 powershell -File host\check_signature.ps1 -File <file>   # the same check from PowerShell
+powershell -File host\kem_demo.ps1 -Rounds 3         # ML-KEM-768 on the board against OpenSSL 3.5
 ```
 
 The Arty's FTDI chip shows two COM ports: the lower one (channel A) is JTAG, the higher one (channel B)
@@ -291,4 +404,6 @@ program the board.
 
 ## License
 
-MIT for my code. PicoRV32 in `soc/third_party/picorv32` is by YosysHQ under the ISC license.
+MIT for my code. PicoRV32 in `soc/third_party/picorv32` is by YosysHQ under the ISC license. VexRiscv in
+`soc/third_party/vexriscv` is by SpinalHDL under the MIT license (generated Verilog from LiteX, unmodified;
+see `SOURCE.md` there).

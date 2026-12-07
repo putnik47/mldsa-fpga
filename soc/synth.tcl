@@ -1,6 +1,6 @@
 # Out-of-context P&R of the whole SoC for Arty A7-35T
 read_verilog third_party/picorv32/picorv32.v
-read_verilog -sv ../keccak/keccak_round.sv ../keccak/shake.sv ../keccak/rej_sampler.sv ../ntt/tdp_ram.sv ../ntt/poly_arith.sv soc_ram.sv mldsa_accel.sv soc.sv
+read_verilog -sv ../keccak/keccak_round.sv ../keccak/shake.sv ../keccak/rej_sampler.sv ../ntt/tdp_ram.sv ../ntt/poly_arith.sv ../kem/kem_poly.sv ../kem/kem_sampler.sv soc_ram.sv mldsa_accel.sv soc.sv
 synth_design -top soc -part xc7a35ticsg324-1L -mode out_of_context
 create_clock -name clk -period 10.0 [get_ports clk]
 opt_design
