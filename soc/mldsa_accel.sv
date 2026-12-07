@@ -1,4 +1,5 @@
-// ML-DSA accelerators as one PicoRV32 bus slave: poly_arith, shake and rej_sampler.
+// ML-DSA and ML-KEM accelerators as one PicoRV32 bus slave: poly_arith, shake and rej_sampler (ML-DSA),
+// kem_poly and kem_sampler (ML-KEM); shake (SHAKE / SHA3) serves both.
 // Used by the simulation SoC (soc.sv) and by the Arty A7 board SoC (board/rtl/board_core.v).
 //
 // The slave answers when sel = mem_valid && (address in its region); ready is a one-cycle pulse,
@@ -16,8 +17,16 @@
 //   0x20_0000  sampler CTRL W: bit0 start   R: bit0 busy
 //              RejNTTPoly: takes the SHAKE output (start SHAKE128 and absorb the seed first) and writes
 //              256 coefficients to poly RAM B; poly must be idle and the CPU must not use the window
+//   0x30_0000  kem poly CTRL W: bit8 start, bits1:0 op (0 NTT, 1 INTT, 2 BaseCaseMultiply)
+//                            R: bit0 busy, bit1 done (sticky)
+//   0x30_0004  kem poly SEL  0 = RAM A, 1 = RAM B for the coefficient window
+//   0x30_0008  kem sampler CTRL W: bit0 start   R: bit0 busy
+//              SampleNTT: takes the SHAKE output (start SHAKE128 and absorb rho || j || i first) and writes
+//              256 coefficients to kem poly RAM A; kem poly must be idle and the CPU must not use the window
+//   0x30_1000  kem poly coefficient window, word i = coefficient i (idle only)
 module mldsa_accel #(
-    parameter string ZETA_FILE = "../ntt/zetas.mem"
+    parameter string ZETA_FILE     = "../ntt/zetas.mem",
+    parameter string KEM_ZETA_FILE = "../kem/kem_zetas.mem"
 ) (
     input  logic        clk,
     input  logic        rst,
@@ -32,14 +41,14 @@ module mldsa_accel #(
     wire       req      = sel && !mem_ready_any;
     wire       is_write = |wstrb;
     wire [1:0] blk      = addr[21:20];
-    wire       is_coef  = (blk == 2'd0) && addr[12];
+    wire       is_coef  = (blk == 2'd0 || blk == 2'd3) && addr[12];
     logic      coef_wait;                        // second cycle of a coefficient read
 
     // ---------------- poly_arith ----------------
     logic        p_start, p_busy, p_done, p_done_sticky, p_sel;
     logic [1:0]  p_op;
     logic [22:0] p_rdata;
-    wire         p_we = req && is_coef && is_write;    // RAM write happens in the request cycle
+    wire         p_we = req && is_coef && is_write && blk == 2'd0;   // RAM write happens in the request cycle
 
     // the sampler owns the coefficient port (RAM B) while it runs
     logic        r_start, r_busy, r_we, r_in_ready;
@@ -52,6 +61,8 @@ module mldsa_accel #(
         .ext_addr(r_busy ? r_addr : addr[9:2]), .ext_wdata(r_busy ? r_wdata : wdata[22:0]),
         .ext_rdata(p_rdata));
 
+    logic        ks_in_ready;                        // kem_sampler takes SHAKE output (declared below)
+
     // ---------------- shake ----------------
     logic        s_start, s_in_valid, s_in_last, s_in_ready, s_out_valid, s_out_ready;
     logic [1:0]  s_mode;
@@ -62,13 +73,35 @@ module mldsa_accel #(
         .clk, .rst, .start(s_start), .mode(s_mode),
         .in_valid(s_in_valid), .in_data(s_in_data), .in_bytes(s_in_bytes), .in_last(s_in_last),
         .in_ready(s_in_ready), .out_valid(s_out_valid), .out_data(s_out_data),
-        .out_ready(s_out_ready | r_in_ready));
+        .out_ready(s_out_ready | r_in_ready | ks_in_ready));
 
     // ---------------- rej_sampler ----------------
     rej_sampler u_smp (
         .clk, .rst, .start(r_start), .busy(r_busy), .done(),
         .in_valid(s_out_valid), .in_data(s_out_data), .in_ready(r_in_ready),
         .we(r_we), .addr(r_addr), .wdata(r_wdata));
+
+    // ---------------- kem_poly and kem_sampler (ML-KEM) ----------------
+    logic        k_start, k_busy, k_done, k_done_sticky, k_sel;
+    logic [1:0]  k_op;
+    logic [11:0] k_rdata;
+    wire         k_we = req && is_coef && is_write && blk == 2'd3;
+
+    // the sampler owns the coefficient port (RAM A) while it runs
+    logic        ks_start, ks_busy, ks_we;
+    logic [7:0]  ks_addr;
+    logic [11:0] ks_wdata;
+
+    kem_poly #(.ZETA_FILE(KEM_ZETA_FILE)) u_kpoly (
+        .clk, .rst, .start(k_start), .op(k_op), .busy(k_busy), .done(k_done),
+        .ext_sel(!ks_busy && k_sel), .ext_we(ks_busy ? ks_we : k_we),
+        .ext_addr(ks_busy ? ks_addr : addr[9:2]), .ext_wdata(ks_busy ? ks_wdata : wdata[11:0]),
+        .ext_rdata(k_rdata));
+
+    kem_sampler u_ksmp (
+        .clk, .rst, .start(ks_start), .busy(ks_busy), .done(),
+        .in_valid(s_out_valid), .in_data(s_out_data), .in_ready(ks_in_ready),
+        .we(ks_we), .addr(ks_addr), .wdata(ks_wdata));
 
     // ---------------- registers ----------------
     always_ff @(posedge clk) begin
@@ -78,10 +111,14 @@ module mldsa_accel #(
         s_in_valid  <= 1'b0;
         s_out_ready <= 1'b0;
         r_start     <= 1'b0;
+        k_start     <= 1'b0;
+        ks_start    <= 1'b0;
         if (p_done) p_done_sticky <= 1'b1;
+        if (k_done) k_done_sticky <= 1'b1;
 
         if (rst) begin
             coef_wait <= 1'b0; p_done_sticky <= 1'b0; p_sel <= 1'b0; p_op <= '0; s_mode <= '0;
+            k_done_sticky <= 1'b0; k_sel <= 1'b0; k_op <= '0;
         end else if (req) begin
             case (blk)
                 2'd0: begin
@@ -131,7 +168,37 @@ module mldsa_accel #(
                     rdata <= {31'b0, r_busy | r_start};       // busy from the start write on
                     ready <= 1'b1;
                 end
-                default: begin rdata <= '0; ready <= 1'b1; end
+                default: begin                               // 3: kem_poly, kem_sampler
+                    if (is_coef) begin
+                        if (is_write) begin
+                            ready <= 1'b1;
+                        end else if (!coef_wait) begin
+                            coef_wait <= 1'b1;
+                        end else begin
+                            coef_wait <= 1'b0;
+                            rdata <= {20'b0, k_rdata}; ready <= 1'b1;
+                        end
+                    end else begin
+                        if (is_write) begin
+                            case (addr[3:2])
+                                2'd0: begin
+                                          k_op <= wdata[1:0];
+                                          if (wdata[8]) begin k_start <= 1'b1; k_done_sticky <= 1'b0; end
+                                      end
+                                2'd1: k_sel <= wdata[0];
+                                2'd2: ks_start <= wdata[0];
+                                default: ;
+                            endcase
+                        end
+                        case (addr[3:2])
+                            2'd0:    rdata <= {30'b0, k_done_sticky, k_busy};
+                            2'd1:    rdata <= {31'b0, k_sel};
+                            2'd2:    rdata <= {31'b0, ks_busy | ks_start};
+                            default: rdata <= '0;
+                        endcase
+                        ready <= 1'b1;
+                    end
+                end
             endcase
         end
     end

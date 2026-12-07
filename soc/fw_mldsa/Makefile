@@ -10,9 +10,15 @@ firmware.hex: start.S main.c mldsa44.c mldsa44.h ../mldsa_regs.h vectors.h link.
 	python3 ../firmware/bin2hex.py firmware.bin firmware.hex 32768
 	$(RV)size firmware.elf
 
+# the same firmware for the VexRiscv SoC (soc_vex.sv)
+firmware_vex.hex: start.S main.c mldsa44.c mldsa44.h ../mldsa_regs.h vectors.h link.ld Makefile
+	$(RV)gcc $(CFLAGS) -DCPU_VEX -T link.ld start.S main.c mldsa44.c -o firmware_vex.elf
+	$(RV)objcopy -O binary firmware_vex.elf firmware_vex.bin
+	python3 ../firmware/bin2hex.py firmware_vex.bin firmware_vex.hex 32768
+
 vectors:
 	python3 gen_vectors.py
 
 .PHONY: vectors clean
 clean:
-	rm -f firmware.elf firmware.bin firmware.hex
+	rm -f firmware*.elf firmware*.bin firmware*.hex

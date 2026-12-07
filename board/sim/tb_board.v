@@ -26,7 +26,8 @@ module tb_board;
 
     board_core #(
         .FIRMWARE_FILE ("../../fw/sim_app.hex"),
-        .ZETA_FILE     ("../../../ntt/zetas.mem")
+        .ZETA_FILE     ("../../../ntt/zetas.mem"),
+        .KEM_ZETA_FILE ("../../../kem/kem_zetas.mem")
     ) dut (
         .clk (clk), .led (led), .uart_tx (board_tx), .uart_rx (board_rx),
         .ui_clk (ui_clk), .ui_clk_sync_rst (ui_rst), .calib_done (calib),

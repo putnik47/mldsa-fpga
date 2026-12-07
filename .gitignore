@@ -32,3 +32,8 @@ board/fw/*.bin
 board/fw/*.hex
 board/host/keys/
 board/host/demo/changed.txt
+soc/fw_mlkem/firmware_*.elf
+soc/fw_mlkem/firmware_*.bin
+soc/fw_mlkem/firmware_*.hex
+soc/fw_mldsa/firmware_vex.*
+soc/sim_build_*/

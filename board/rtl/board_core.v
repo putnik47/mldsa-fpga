@@ -11,11 +11,13 @@
 //   0x0200_0000  GPIO -> LEDs
 //   0x0200_0004  UART divider, 0x0200_0008 UART data (115200 baud)
 //   0x0300_0000  DDR3 traffic DMA registers (ddr3_dma.v) and CPU cache counters
-//   0x0400_0000  ML-DSA accelerators: poly_arith, shake, rej_sampler (register map in mldsa_accel.sv)
+//   0x0400_0000  ML-DSA / ML-KEM accelerators: poly_arith, shake, rej_sampler, kem_poly, kem_sampler
+//                (register map in mldsa_accel.sv)
 //   0x1000_0000  DDR3 256 MB through ddr3_adapter (4 KB cache) and ddr3_arbiter
 module board_core #(
     parameter FIRMWARE_FILE = "firmware.hex",
     parameter ZETA_FILE     = "zetas.mem",
+    parameter KEM_ZETA_FILE = "kem_zetas.mem",
     parameter integer MEM_WORDS = 16384
 ) (
     input  wire         clk,              // CLK100MHZ
@@ -99,7 +101,7 @@ module board_core #(
     wire        acc_ready;
     wire [31:0] acc_rdata;
 
-    mldsa_accel #(.ZETA_FILE(ZETA_FILE)) u_mldsa (
+    mldsa_accel #(.ZETA_FILE(ZETA_FILE), .KEM_ZETA_FILE(KEM_ZETA_FILE)) u_mldsa (
         .clk (clk), .rst (!resetn),
         .sel (mem_valid && mem_addr[31:24] == 8'h04), .mem_ready_any (mem_ready),
         .addr (mem_addr[21:0]), .wdata (mem_wdata), .wstrb (mem_wstrb),

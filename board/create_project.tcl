@@ -27,17 +27,20 @@ add_files -norecurse {
     ../keccak/rej_sampler.sv
     ../ntt/tdp_ram.sv
     ../ntt/poly_arith.sv
+    ../kem/kem_poly.sv
+    ../kem/kem_sampler.sv
     ../soc/mldsa_accel.sv
     ./rtl/board_core.v
     ./rtl/board_top.v
 }
 set_property top board_top [current_fileset]
-set_property generic {FIRMWARE_FILE=boot.hex ZETA_FILE=zetas.mem} [current_fileset]
+set_property generic {FIRMWARE_FILE=boot.hex ZETA_FILE=zetas.mem KEM_ZETA_FILE=kem_zetas.mem} [current_fileset]
 
 # $readmemh files: Vivado finds them by name when they are part of the project
-add_files -norecurse ./fw/boot.hex ../ntt/zetas.mem
+add_files -norecurse ./fw/boot.hex ../ntt/zetas.mem ../kem/kem_zetas.mem
 set_property file_type "Memory Initialization Files" [get_files boot.hex]
 set_property file_type "Memory Initialization Files" [get_files zetas.mem]
+set_property file_type "Memory Initialization Files" [get_files kem_zetas.mem]
 
 add_files -fileset constrs_1 -norecurse ./constraints/arty_a7_35t.xdc
 add_files -fileset constrs_1 -norecurse "$ip_root/user_design/constraints/mig_7series_0.xdc"

@@ -5,7 +5,8 @@
 // and board_core. Clocking and MIG wiring as in github.com/putnik47/arty35t-picorv32.
 module board_top #(
     parameter FIRMWARE_FILE = "firmware.hex",
-    parameter ZETA_FILE     = "zetas.mem"
+    parameter ZETA_FILE     = "zetas.mem",
+    parameter KEM_ZETA_FILE = "kem_zetas.mem"
 ) (
     input  wire        CLK100MHZ,
     input  wire        ck_rst,         // board reset button, active low (DDR3 clocking)
@@ -80,7 +81,7 @@ module board_top #(
         .device_temp (), .sys_rst (ddr3_sys_rst_n));
 
     // ---------------- SoC ----------------
-    board_core #(.FIRMWARE_FILE(FIRMWARE_FILE), .ZETA_FILE(ZETA_FILE)) u_core (
+    board_core #(.FIRMWARE_FILE(FIRMWARE_FILE), .ZETA_FILE(ZETA_FILE), .KEM_ZETA_FILE(KEM_ZETA_FILE)) u_core (
         .clk (CLK100MHZ), .led (led), .uart_tx (uart_rxd_out), .uart_rx (uart_txd_in),
         .ui_clk (ui_clk), .ui_clk_sync_rst (ui_clk_sync_rst), .calib_done (calib_done),
         .app_addr (app_addr), .app_cmd (app_cmd), .app_en (app_en),

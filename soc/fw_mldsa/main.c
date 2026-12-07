@@ -8,7 +8,7 @@
 #include "mldsa44.h"
 #include "vectors.h"
 
-#define CON 0x10000000u
+#define CON CON_ADDR
 
 static void putch(char c) { REG(CON) = (uint8_t)c; }
 static void puts_(const char *s) { while (*s) putch(*s++); }
@@ -31,8 +31,8 @@ static uint8_t pk[MLDSA44_PK_LEN], sk[MLDSA44_SK_LEN], sig[MLDSA44_SIG_LEN], mp[
 int main(void)
 {
     int fails = 0;
-    puts_(mldsa_hw_sampler ? "ML-DSA-44 on PicoRV32, NIST ACVP cases, ExpandA in rej_sampler\n"
-                           : "ML-DSA-44 on PicoRV32, NIST ACVP cases, ExpandA in software\n");
+    puts_(mldsa_hw_sampler ? "ML-DSA-44 on " CPU_NAME ", NIST ACVP cases, ExpandA in rej_sampler\n"
+                           : "ML-DSA-44 on " CPU_NAME ", NIST ACVP cases, ExpandA in software\n");
 
     for (int n = 0; n < NKG; n++) {
         prof_expand = 0;

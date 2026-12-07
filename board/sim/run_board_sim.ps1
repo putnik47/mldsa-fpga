@@ -13,7 +13,8 @@ try {
         "$root\rtl\board_core.v" "$root\sim\mig_ui_model.v" "$root\sim\tb_board.v"
     if ($LASTEXITCODE -ne 0) { throw "xvlog (Verilog)" }
     xvlog --nolog -sv "$root\..\keccak\keccak_round.sv" "$root\..\keccak\shake.sv" "$root\..\keccak\rej_sampler.sv" `
-        "$root\..\ntt\tdp_ram.sv" "$root\..\ntt\poly_arith.sv" "$root\..\soc\mldsa_accel.sv"
+        "$root\..\ntt\tdp_ram.sv" "$root\..\ntt\poly_arith.sv" "$root\..\kem\kem_poly.sv" "$root\..\kem\kem_sampler.sv" `
+        "$root\..\soc\mldsa_accel.sv"
     if ($LASTEXITCODE -ne 0) { throw "xvlog (SystemVerilog)" }
     xelab --nolog -O3 -timescale 1ps/1ps work.tb_board -s board_sim
     if ($LASTEXITCODE -ne 0) { throw "xelab" }

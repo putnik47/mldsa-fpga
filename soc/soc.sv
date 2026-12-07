@@ -1,4 +1,4 @@
-// Minimal simulation SoC: PicoRV32 (RV32IM) + RAM + console + ML-DSA accelerators (mldsa_accel.sv).
+// Minimal simulation SoC: PicoRV32 (RV32IM) + RAM + console + ML-DSA / ML-KEM accelerators (mldsa_accel.sv).
 // Memory map
 //   0x0000_0000  RAM, MEM_WORDS x 32 bit, loaded from FIRMWARE
 //   0x0400_0000  ML-DSA accelerators, register map in mldsa_accel.sv (same base as the board SoC)
@@ -7,6 +7,7 @@
 module soc #(
     parameter string FIRMWARE  = "firmware/firmware.hex",
     parameter string ZETA_FILE = "../ntt/zetas.mem",
+    parameter string KEM_ZETA_FILE = "../kem/kem_zetas.mem",
     parameter int    MEM_WORDS = 4096
 ) (
     input  logic        clk,
@@ -54,7 +55,7 @@ module soc #(
     logic        acc_ready;
     logic [31:0] acc_rdata;
 
-    mldsa_accel #(.ZETA_FILE(ZETA_FILE)) u_accel (
+    mldsa_accel #(.ZETA_FILE(ZETA_FILE), .KEM_ZETA_FILE(KEM_ZETA_FILE)) u_accel (
         .clk, .rst, .sel(mem_valid && region == 8'h04), .mem_ready_any(mem_ready),
         .addr(mem_addr[21:0]), .wdata(mem_wdata), .wstrb(mem_wstrb),
         .ready(acc_ready), .rdata(acc_rdata));
