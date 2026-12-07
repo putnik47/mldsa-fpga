@@ -148,7 +148,7 @@ int main(void)
 {
     UART_DIV = UART_DIVIDER;
     GPIO = 1;
-    uart_puts("ML-DSA-44 on Arty A7-35T, PicoRV32 + SHAKE / NTT / sampler accelerators\r\n");
+    uart_puts("ML-DSA-44 on Arty A7-35T, " CPU_NAME " + SHAKE / NTT / sampler accelerators\r\n");
     for (;;) {
         uart_puts("READY\r\n");
         uint8_t c = uart_getc_block();

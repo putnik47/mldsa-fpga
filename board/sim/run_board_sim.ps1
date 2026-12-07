@@ -8,8 +8,8 @@ $work = "$root\sim\xsim_work"
 New-Item -ItemType Directory -Force $work | Out-Null
 Push-Location $work
 try {
-    xvlog --nolog -sv "$root\..\soc\third_party\picorv32\picorv32.v" "$root\rtl\picosoc_mem.v" "$root\rtl\board_ram.v" `
-        "$root\rtl\simpleuart.v" "$root\rtl\ddr3_arbiter.v" "$root\rtl\ddr3_adapter.v" "$root\rtl\ddr3_dma.v" `
+    xvlog --nolog -sv "$root\..\soc\third_party\vexriscv\VexRiscv.v" `
+        "$root\rtl\simpleuart.v" "$root\rtl\ddr3_arbiter.v" "$root\rtl\ddr3_wb_bridge.v" `
         "$root\rtl\board_core.v" "$root\sim\mig_ui_model.v" "$root\sim\tb_board.v"
     if ($LASTEXITCODE -ne 0) { throw "xvlog (Verilog)" }
     xvlog --nolog -sv "$root\..\keccak\keccak_round.sv" "$root\..\keccak\shake.sv" "$root\..\keccak\rej_sampler.sv" `

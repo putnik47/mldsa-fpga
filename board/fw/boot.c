@@ -15,6 +15,7 @@ int main(void)
     volatile uint8_t *dst = (volatile uint8_t *)APP_ADDR;
     for (unsigned i = 0; i < len; i++) dst[i] = uart_getc_block();
     uart_puts("RUN\r\n");
+    __asm__ volatile (".word 0x0000100F" ::: "memory");    // fence.i: the I-cache must not hold old code
     ((entry_fn)APP_ADDR)();
     for (;;) ;
 }

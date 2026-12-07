@@ -1,38 +1,39 @@
 BOOT
 RUN
-ML-DSA-44 Verify on Arty A7-35T, PicoRV32 + SHAKE / NTT / sampler accelerators
+ML-DSA-44 on Arty A7-35T, VexRiscv + SHAKE / NTT / sampler accelerators
 READY
-GOT 239724 bytes, sum 0xacc0cc45, DDR3 read back OK
-tcId 1: rejected (expected), cycles 1851481 (ExpandA 65200, H(pk)+H(tr||M') 720859, A*z 210256)
-tcId 2: rejected (expected), cycles 1895336 (ExpandA 65200, H(pk)+H(tr||M') 764887, A*z 210256)
-tcId 3: accepted (expected), cycles 1453681 (ExpandA 65200, H(pk)+H(tr||M') 322073, A*z 210256)
-tcId 4: rejected (expected), cycles 1858445 (ExpandA 65200, H(pk)+H(tr||M') 728093, A*z 210256)
-tcId 5: rejected (expected), cycles 1560561 (ExpandA 65200, H(pk)+H(tr||M') 430939, A*z 210256)
-tcId 6: rejected (expected), cycles 1924077 (ExpandA 65200, H(pk)+H(tr||M') 793505, A*z 210256)
-tcId 7: rejected (expected), cycles 5789
-tcId 8: rejected (expected), cycles 1348623 (ExpandA 65200, H(pk)+H(tr||M') 218079, A*z 210256)
-tcId 9: rejected (expected), cycles 5859
-tcId 10: rejected (expected), cycles 1633585 (ExpandA 65200, H(pk)+H(tr||M') 503127, A*z 210256)
-tcId 11: accepted (expected), cycles 1306585 (ExpandA 65200, H(pk)+H(tr||M') 175005, A*z 210256)
-tcId 12: rejected (expected), cycles 1573668 (ExpandA 65200, H(pk)+H(tr||M') 443805, A*z 210256)
-tcId 13: rejected (expected), cycles 6312
-tcId 14: rejected (expected), cycles 1507225 (ExpandA 65200, H(pk)+H(tr||M') 378013, A*z 210256)
-tcId 15: accepted (expected), cycles 1503852 (ExpandA 65200, H(pk)+H(tr||M') 372893, A*z 210256)
-tcId 106: rejected (expected), cycles 1538149 (ExpandA 65200, H(pk)+H(tr||M') 407767, A*z 210256)
-tcId 107: rejected (expected), cycles 5822
-tcId 108: rejected (expected), cycles 1595408 (ExpandA 65200, H(pk)+H(tr||M') 464727, A*z 210256)
-tcId 109: rejected (expected), cycles 1907102 (ExpandA 65200, H(pk)+H(tr||M') 776865, A*z 210256)
-tcId 110: rejected (expected), cycles 1533852 (ExpandA 65200, H(pk)+H(tr||M') 403745, A*z 210256)
-tcId 111: rejected (expected), cycles 1645475 (ExpandA 65200, H(pk)+H(tr||M') 514779, A*z 210256)
-tcId 112: accepted (expected), cycles 1774730 (ExpandA 65200, H(pk)+H(tr||M') 643419, A*z 210256)
-tcId 113: rejected (expected), cycles 5822
-tcId 114: accepted (expected), cycles 1461297 (ExpandA 65200, H(pk)+H(tr||M') 330459, A*z 210256)
-tcId 115: rejected (expected), cycles 1566831 (ExpandA 65200, H(pk)+H(tr||M') 436827, A*z 210256)
-tcId 116: accepted (expected), cycles 1378077 (ExpandA 65200, H(pk)+H(tr||M') 247193, A*z 210256)
-tcId 117: rejected (expected), cycles 1354946 (ExpandA 65200, H(pk)+H(tr||M') 224925, A*z 210256)
-tcId 118: rejected (expected), cycles 1768455 (ExpandA 65200, H(pk)+H(tr||M') 638427, A*z 210256)
-tcId 119: rejected (expected), cycles 5789
-tcId 120: rejected (expected), cycles 1251882 (ExpandA 65200, H(pk)+H(tr||M') 121687, A*z 210256)
-valid signatures: average 1479703 cycles = 14797 us at 100 MHz
+GOT 260232 bytes, sum 0xe7e6c9c1, DDR3 read back OK
+tcId 1: accepted (expected), cycles 837362 (ExpandA 29258, H(pk)+H(tr||M') 276545, A*z 103585)
+tcId 2: rejected (expected), cycles 837842 (ExpandA 29236, H(pk)+H(tr||M') 278376, A*z 103524)
+tcId 3: accepted (expected), cycles 647496 (ExpandA 29236, H(pk)+H(tr||M') 87985, A*z 103524)
+tcId 4: rejected (expected), cycles 704138 (ExpandA 29245, H(pk)+H(tr||M') 144395, A*z 103524)
+tcId 5: rejected (expected), cycles 2022
+tcId 6: rejected (expected), cycles 779535 (ExpandA 29236, H(pk)+H(tr||M') 219756, A*z 103524)
+tcId 7: accepted (expected), cycles 731261 (ExpandA 29236, H(pk)+H(tr||M') 171309, A*z 103524)
+tcId 8: rejected (expected), cycles 819867 (ExpandA 29263, H(pk)+H(tr||M') 260379, A*z 103524)
+tcId 9: rejected (expected), cycles 729641 (ExpandA 29263, H(pk)+H(tr||M') 170039, A*z 103524)
+tcId 10: rejected (expected), cycles 731106 (ExpandA 29272, H(pk)+H(tr||M') 171420, A*z 103524)
+tcId 11: rejected (expected), cycles 606307 (ExpandA 29236, H(pk)+H(tr||M') 47177, A*z 103524)
+tcId 12: rejected (expected), cycles 2214
+tcId 13: rejected (expected), cycles 773872 (ExpandA 29236, H(pk)+H(tr||M') 214193, A*z 103524)
+tcId 14: rejected (expected), cycles 2070
+tcId 15: rejected (expected), cycles 807392 (ExpandA 29254, H(pk)+H(tr||M') 247814, A*z 103524)
+tcId 106: rejected (expected), cycles 793911 (ExpandA 29218, H(pk)+H(tr||M') 234419, A*z 103524)
+tcId 107: accepted (expected), cycles 715862 (ExpandA 29236, H(pk)+H(tr||M') 155916, A*z 103524)
+tcId 108: rejected (expected), cycles 692286 (ExpandA 29227, H(pk)+H(tr||M') 132800, A*z 103524)
+tcId 109: rejected (expected), cycles 794153 (ExpandA 29263, H(pk)+H(tr||M') 234465, A*z 103524)
+tcId 110: rejected (expected), cycles 766407 (ExpandA 29263, H(pk)+H(tr||M') 206696, A*z 103524)
+tcId 111: rejected (expected), cycles 686667 (ExpandA 29272, H(pk)+H(tr||M') 127319, A*z 103524)
+tcId 112: rejected (expected), cycles 737077 (ExpandA 29245, H(pk)+H(tr||M') 177450, A*z 103524)
+tcId 113: rejected (expected), cycles 740661 (ExpandA 29272, H(pk)+H(tr||M') 181160, A*z 103524)
+tcId 114: accepted (expected), cycles 776477 (ExpandA 29254, H(pk)+H(tr||M') 216505, A*z 103524)
+tcId 115: rejected (expected), cycles 2262
+tcId 116: rejected (expected), cycles 2174
+tcId 117: rejected (expected), cycles 2102
+tcId 118: rejected (expected), cycles 817168 (ExpandA 29236, H(pk)+H(tr||M') 257485, A*z 103524)
+tcId 119: rejected (expected), cycles 838192 (ExpandA 29245, H(pk)+H(tr||M') 278264, A*z 103524)
+tcId 120: accepted (expected), cycles 816310 (ExpandA 29236, H(pk)+H(tr||M') 256107, A*z 103524)
+valid signatures: average 754128 cycles = 7541 us at 100 MHz
 RESULT: PASS 30/30
+READY
 

@@ -14,14 +14,11 @@ generate_target all [get_ips mig_7series_0]
 set ip_root [file normalize "$proj_dir/$proj_name.gen/sources_1/ip/mig_7series_0/mig_7series_0"]
 
 add_files -norecurse {
-    ../soc/third_party/picorv32/picorv32.v
-    ./rtl/picosoc_mem.v
-    ./rtl/board_ram.v
+    ../soc/third_party/vexriscv/VexRiscv.v
     ./rtl/simpleuart.v
     ./rtl/reset_gen.v
     ./rtl/ddr3_arbiter.v
-    ./rtl/ddr3_adapter.v
-    ./rtl/ddr3_dma.v
+    ./rtl/ddr3_wb_bridge.v
     ../keccak/keccak_round.sv
     ../keccak/shake.sv
     ../keccak/rej_sampler.sv

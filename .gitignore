@@ -37,3 +37,4 @@ soc/fw_mlkem/firmware_*.bin
 soc/fw_mlkem/firmware_*.hex
 soc/fw_mldsa/firmware_vex.*
 soc/sim_build_*/
+board/host/kem/

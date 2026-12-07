@@ -1,10 +1,10 @@
-// Board SoC registers (board_core.v) and UART helpers.
+// Board SoC registers (board_core.v) and UART helpers. VexRiscv: IO addresses have bit 31 set (uncached).
 #pragma once
 #include <stdint.h>
 
-#define GPIO      (*(volatile uint32_t *)0x02000000u)
-#define UART_DIV  (*(volatile uint32_t *)0x02000004u)
-#define UART_DAT  (*(volatile uint32_t *)0x02000008u)
+#define GPIO      (*(volatile uint32_t *)0x82000000u)
+#define UART_DIV  (*(volatile uint32_t *)0x82000004u)
+#define UART_DAT  (*(volatile uint32_t *)0x82000008u)
 #define DDR3      ((volatile uint32_t *)0x10000000u)
 
 static inline void uart_putc(char c) { UART_DAT = (uint8_t)c; }   // the bus waits while a byte is sent
