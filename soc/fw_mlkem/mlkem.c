@@ -1,5 +1,5 @@
 // ML-KEM (FIPS 203) KeyGen_internal, Encaps_internal and Decaps_internal (Algorithms 16, 17, 18) on
-// PicoRV32 with the SHAKE / SHA3, kem_poly and kem_sampler accelerators. The accelerators do all hashing
+// PicoRV32 or VexRiscv with the SHAKE / SHA3, kem_poly and kem_sampler accelerators and their DMA. The accelerators do all hashing
 // (G, H, J, PRF, XOF), SampleNTT and every NTT, inverse NTT and BaseCaseMultiply; the CPU does the CBD
 // sampling, compression, encoding and the additions.
 // Matrix-vector products run column by column: the vector polynomial of column j is loaded into kem_poly
@@ -20,7 +20,7 @@ enum { OP_NTT = 0, OP_INTT = 1, OP_BCM = 2 };
 enum { RAM_A = 0, RAM_B = 1 };
 enum { SHAKE128 = 0, SHAKE256 = 1, SHA3_256 = 2, SHA3_512 = 3 };
 
-typedef uint16_t poly[N];
+typedef uint16_t poly[N] __attribute__((aligned(4)));   // word-aligned for the DMA
 
 uint32_t prof_sample, prof_poly;
 
@@ -28,15 +28,15 @@ void *memset(void *d, int c, unsigned n) { uint8_t *p = d; while (n--) *p++ = c;
 void *memcpy(void *d, const void *s, unsigned n) { uint8_t *p = d; const uint8_t *q = s; while (n--) *p++ = *q++; return d; }
 
 // ---------------- kem_poly accelerator ----------------
+// Polynomials move by DMA (accel_dma.sv), two coefficients per word.
 static void kp_write(int ram, const uint16_t *p)
 {
-    REG(KPOLY_SEL) = ram;
-    for (int i = 0; i < N; i++) KPOLY_COEF[i] = p[i];
+    dma_run(p, DMA_MEM2POLY | (ram == RAM_B ? DMA_RAM_B : 0));
 }
-static void kp_read(uint16_t *p)                       // RAM A
+static void kp_read(uint16_t *p)                       // RAM A; the CPU reads p next
 {
-    REG(KPOLY_SEL) = RAM_A;
-    for (int i = 0; i < N; i++) p[i] = KPOLY_COEF[i];
+    dma_run(p, DMA_POLY2MEM);
+    dcache_invalidate();
 }
 static void kp_run(int op)
 {
@@ -48,13 +48,14 @@ static void kp_run(int op)
 // Input is pushed in 8-byte words; a full word is only pushed when more data follows,
 // so that the final word (0..8 bytes) can carry the 'last' flag.
 static uint8_t  sh_in[8], sh_out[8];
-static uint32_t sh_in_n, sh_out_pos;
+static uint32_t sh_in_n, sh_out_pos, sh_done;
 
 static void sh_start(int mode)
 {
     REG(SHAKE_CTRL) = 1 | (mode << 1);
     sh_in_n = 0;
     sh_out_pos = 8;
+    sh_done = 0;
 }
 static void sh_push(int last)
 {
@@ -69,14 +70,44 @@ static void sh_push(int last)
     REG(SHAKE_PUSH) = sh_in_n | (last << 8);
     sh_in_n = 0;
 }
+static inline uint32_t ld32(const uint8_t *p)          // little-endian load, any alignment
+{
+    if (((uintptr_t)p & 3) == 0) return *(const uint32_t *)p;
+    return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
 static void sh_absorb(const uint8_t *p, uint32_t n)
 {
-    while (n--) {
+    while (n) {
         if (sh_in_n == 8) sh_push(0);
+        if (sh_in_n == 0 && n > 8) {                    // whole word straight from memory (more data follows)
+            uint32_t lo = ld32(p), hi = ld32(p + 4);
+            while (!(REG(SHAKE_STAT) & 1)) ;
+            REG(SHAKE_IN_LO) = lo;
+            REG(SHAKE_IN_HI) = hi;
+            REG(SHAKE_PUSH) = 8;
+            p += 8;
+            n -= 8;
+            continue;
+        }
         sh_in[sh_in_n++] = *p++;
+        n--;
     }
 }
-static void sh_finish(void) { sh_push(1); }
+static void sh_finish(void) { if (!sh_done) sh_push(1); }
+
+// Long word-aligned input goes to SHAKE by DMA; 'final' = nothing follows, so the DMA ends the message.
+// Otherwise 1..8 bytes stay for the CPU path, which pushes a full word only when more data follows.
+static void sh_absorb_seg(const uint8_t *p, uint32_t n, int final)
+{
+    if (sh_in_n == 0 && ((uintptr_t)p & 3) == 0 && n >= 64) {
+        uint32_t m = final ? n : (n - 1) & ~7u;
+        dma_run(p, DMA_MEM2SHAKE | (final ? DMA_LAST : 0) | (m << 16));
+        if (final) { sh_done = 1; return; }
+        p += m;
+        n -= m;
+    }
+    sh_absorb(p, n);
+}
 static uint8_t sh_byte(void)
 {
     if (sh_out_pos == 8) {
@@ -88,14 +119,29 @@ static uint8_t sh_byte(void)
     }
     return sh_out[sh_out_pos++];
 }
-static void sh_read(uint8_t *o, uint32_t n) { while (n--) *o++ = sh_byte(); }
+static void sh_read(uint8_t *o, uint32_t n)
+{
+    while (n && sh_out_pos != 8) { *o++ = sh_byte(); n--; }
+    for (; n >= 8; n -= 8, o += 8) {                    // whole output words straight to memory
+        while (!(REG(SHAKE_STAT) & 2)) ;
+        uint32_t lo = REG(SHAKE_OUT_LO), hi = REG(SHAKE_OUT_HI);
+        REG(SHAKE_POP) = 1;
+        if (((uintptr_t)o & 3) == 0) {
+            ((uint32_t *)o)[0] = lo;
+            ((uint32_t *)o)[1] = hi;
+        } else {
+            for (int i = 0; i < 4; i++) { o[i] = lo >> (8 * i); o[i + 4] = hi >> (8 * i); }
+        }
+    }
+    while (n--) *o++ = sh_byte();
+}
 
 // hash of a || b with the given mode, outn bytes of output
 static void hash2(int mode, const uint8_t *a, uint32_t an, const uint8_t *b, uint32_t bn, uint8_t *out, uint32_t outn)
 {
     sh_start(mode);
-    sh_absorb(a, an);
-    sh_absorb(b, bn);
+    sh_absorb_seg(a, an, bn == 0);
+    if (bn) sh_absorb_seg(b, bn, 1);
     sh_finish();
     sh_read(out, outn);
 }
@@ -118,21 +164,33 @@ static void sample_ntt(const uint8_t *rho, int a, int b)
 }
 
 // SamplePolyCBD_eta(PRF_eta(s, b)) (Algorithm 8, section 4.1)
+// Bit-sliced: coefficient i takes 2 eta bits, x = sum of the low eta bits, y = sum of the high eta bits.
+// Adding the shifted word masked to every eta-th bit sums each eta-bit field in place, so a 32-bit word
+// gives 8 coefficients (eta = 2) and 24 bits give 4 (eta = 3).
+static inline uint16_t cbd_coef(uint32_t x, uint32_t y)
+{
+    int32_t v = (int32_t)x - (int32_t)y;                   // -eta .. eta
+    return (uint16_t)(v + (int32_t)(Q & (uint32_t)(v >> 31)));
+}
 static void sample_cbd(int eta, const uint8_t *s, int b, uint16_t *f)
 {
-    uint8_t buf[64 * 3 + 4];
+    uint32_t buf[(64 * 3 + 4) / 4];                       // word-aligned for the fast paths
+    uint8_t *bytes = (uint8_t *)buf;
     uint8_t bb = (uint8_t)b;
-    hash2(SHAKE256, s, 32, &bb, 1, buf, 64 * eta);
-    for (int i = 0; i < N; i++) {
-        uint32_t pos = 2 * eta * i;                        // 2 eta bits per coefficient
-        const uint8_t *p = buf + (pos >> 3);
-        uint32_t w = (p[0] | (uint32_t)p[1] << 8) >> (pos & 7);
-        uint32_t x = 0, y = 0;
-        for (int j = 0; j < eta; j++) {
-            x += (w >> j) & 1;
-            y += (w >> (eta + j)) & 1;
+    hash2(SHAKE256, s, 32, &bb, 1, bytes, 64 * eta);
+    if (eta == 2) {
+        for (int w = 0; w < 32; w++, f += 8) {
+            uint32_t v = buf[w];
+            uint32_t t = (v & 0x55555555u) + ((v >> 1) & 0x55555555u);   // 2-bit fields: x, y, x, y ...
+            for (int j = 0; j < 8; j++, t >>= 4) f[j] = cbd_coef(t & 3, (t >> 2) & 3);
         }
-        f[i] = x >= y ? x - y : Q + x - y;
+    } else {                                               // eta = 3
+        for (int w = 0; w < 64; w++, f += 4) {
+            const uint8_t *p = bytes + 3 * w;
+            uint32_t v = p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16;
+            uint32_t t = (v & 0x249249u) + ((v >> 1) & 0x249249u) + ((v >> 2) & 0x249249u);
+            for (int j = 0; j < 4; j++, t >>= 6) f[j] = cbd_coef(t & 7, (t >> 3) & 7);
+        }
     }
 }
 
@@ -140,12 +198,27 @@ static void sample_cbd(int eta, const uint8_t *s, int b, uint16_t *f)
 static inline uint16_t addq(uint32_t a, uint32_t b) { uint32_t s = a + b; return s >= Q ? s - Q : s; }
 static inline uint16_t subq(uint32_t a, uint32_t b) { return a >= b ? a - b : a + Q - b; }
 
-static uint16_t compress(int d, uint32_t x) { return (((x << (d + 1)) + Q) / (2 * Q)) & ((1u << d) - 1); }
-static uint16_t decompress(int d, uint32_t y) { return (Q * y + (1u << (d - 1))) >> d; }
-
-// ByteEncode_d (Algorithm 5); f must already be < 2^d (or < q for d = 12)
-static void byte_encode(int d, const uint16_t *f, uint8_t *out)
+// Compress_d(x) = round(2^d x / q) mod 2^d = floor((2^(d+1) x + q) / 2q) mod 2^d. The division by
+// 2q = 6658 is a multiply-high: floor(n / 6658) = floor(n * 0x275F6ED1 / 2^42), exact for every x < q
+// and d in {1, 4, 5, 10, 11} (checked exhaustively on the host).
+static inline __attribute__((always_inline)) uint16_t compress(int d, uint32_t x)
 {
+    uint32_t n = (x << (d + 1)) + Q;
+    return (uint32_t)(((uint64_t)n * 0x275F6ED1u) >> 42) & ((1u << d) - 1);
+}
+static inline __attribute__((always_inline)) uint16_t decompress(int d, uint32_t y) { return (Q * y + (1u << (d - 1))) >> d; }
+
+// ByteEncode_d (Algorithm 5); f must already be < 2^d (or < q for d = 12).
+// always_inline: every call passes a constant d, so the compiler specialises the bit loop.
+static inline __attribute__((always_inline)) void byte_encode(int d, const uint16_t *f, uint8_t *out)
+{
+    if (d == 12) {                                         // 2 coefficients -> 3 bytes
+        for (int i = 0; i < N; i += 2, out += 3) {
+            uint32_t v = f[i] | (uint32_t)f[i + 1] << 12;
+            out[0] = v; out[1] = v >> 8; out[2] = v >> 16;
+        }
+        return;
+    }
     uint32_t acc = 0;
     int nb = 0;
     for (int i = 0; i < N; i++) {
@@ -156,8 +229,17 @@ static void byte_encode(int d, const uint16_t *f, uint8_t *out)
 }
 
 // ByteDecode_d (Algorithm 6); for d = 12 the values are reduced mod q
-static void byte_decode(int d, const uint8_t *in, uint16_t *f)
+static inline __attribute__((always_inline)) void byte_decode(int d, const uint8_t *in, uint16_t *f)
 {
+    if (d == 12) {                                         // 3 bytes -> 2 coefficients
+        for (int i = 0; i < N; i += 2, in += 3) {
+            uint32_t v = in[0] | (uint32_t)in[1] << 8 | (uint32_t)in[2] << 16;
+            uint32_t a = v & 0xFFF, b = v >> 12;
+            f[i]     = a >= Q ? a - Q : a;
+            f[i + 1] = b >= Q ? b - Q : b;
+        }
+        return;
+    }
     uint32_t acc = 0;
     int nb = 0;
     for (int i = 0; i < N; i++) {
@@ -193,8 +275,7 @@ static void bcm_acc(uint16_t *acc)
 {
     uint32_t t0 = cycles();
     kp_run(OP_BCM);
-    REG(KPOLY_SEL) = RAM_A;
-    for (int i = 0; i < N; i++) acc[i] = addq(acc[i], KPOLY_COEF[i]);
+    dma_run(acc, DMA_POLYADD);                         // acc += RAM A mod q, in memory
     prof_poly += cycles() - t0;
 }
 
@@ -217,6 +298,7 @@ static void pke_keygen(const uint8_t *d, uint8_t *ek, uint8_t *dk_pke)    // Alg
             bcm_acc(t_hat[i]);
         }
     }
+    dcache_invalidate();                               // t_hat was accumulated by the DMA
     for (int i = 0; i < K; i++) {
         byte_encode(12, t_hat[i], ek + 384 * i);
         byte_encode(12, s_hat[i], dk_pke + 384 * i);

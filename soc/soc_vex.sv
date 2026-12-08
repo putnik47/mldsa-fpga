@@ -1,7 +1,8 @@
 // Simulation SoC with VexRiscv (RV32IM, 5-stage pipeline, 4 KB I$ and D$) instead of PicoRV32; same ports
 // as soc.sv, so the cocotb tests run on either. The core treats addresses with bit 31 set as uncached IO,
 // so the accelerators and the console sit at the PicoRV32 addresses with bit 31 added:
-//   0x0000_0000  RAM, MEM_WORDS x 32 bit, loaded from FIRMWARE (iBus on port A, dBus on port B)
+//   0x0000_0000  RAM, MEM_WORDS x 32 bit, loaded from FIRMWARE (iBus on port A, dBus and the
+//                accelerator DMA on port B, dBus first)
 //   0x8400_0000  ML-DSA / ML-KEM accelerators (mldsa_accel.sv)
 //   0x9000_0000  console: write = print a character (simulation)
 //   0x9000_0010  exit:    write = end of simulation, value = exit code (0 = pass)
@@ -62,15 +63,24 @@ module soc_vex #(
     wire         i_ram_req = i_cyc && i_stb && !i_ram_ack;
     wire         d_ram_req = d_cyc && d_stb && !d_io && !d_ram_ack;
 
+    // the accelerator DMA uses port B in cycles the dBus leaves free
+    logic        dma_req, dma_we;
+    logic [29:0] dma_addr;
+    logic [31:0] dma_wdata;
+    wire         dma_gnt = dma_req && !d_ram_req;
+    // one write port for both masters, so that synthesis still infers block RAM
+    wire [AW-1:0] b_addr  = dma_gnt ? dma_addr[AW-1:0] : d_adr[AW-1:0];
+    wire [3:0]    b_we    = (d_ram_req && d_we) ? d_sel : {4{dma_gnt && dma_we}};
+    wire [31:0]   b_wdata = dma_gnt ? dma_wdata : d_dat_w;
+
     always_ff @(posedge clk) begin
         mem_qa    <= mem[i_adr[AW-1:0]];
         i_ram_ack <= i_ram_req && !rst;
     end
     always_ff @(posedge clk) begin
-        if (d_ram_req && d_we)
-            for (int b = 0; b < 4; b++)
-                if (d_sel[b]) mem[d_adr[AW-1:0]][8*b +: 8] <= d_dat_w[8*b +: 8];
-        mem_qb    <= mem[d_adr[AW-1:0]];
+        for (int b = 0; b < 4; b++)
+            if (b_we[b]) mem[b_addr][8*b +: 8] <= b_wdata[8*b +: 8];
+        mem_qb    <= mem[b_addr];
         d_ram_ack <= d_ram_req && !rst;
     end
     assign i_ack   = i_ram_ack;
@@ -88,7 +98,8 @@ module soc_vex #(
     mldsa_accel #(.ZETA_FILE(ZETA_FILE), .KEM_ZETA_FILE(KEM_ZETA_FILE)) u_accel (
         .clk, .rst, .sel(io_valid && region == 8'h84), .mem_ready_any(d_ack),
         .addr(io_addr[21:0]), .wdata(d_dat_w), .wstrb(io_wstrb),
-        .ready(acc_ready), .rdata(acc_rdata));
+        .ready(acc_ready), .rdata(acc_rdata),
+        .dma_req, .dma_we, .dma_addr, .dma_wdata, .dma_gnt, .dma_rdata(mem_qb));
 
     // console, exit, cycle counter, unmapped
     logic        other_ack;

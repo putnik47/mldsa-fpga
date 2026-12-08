@@ -8,7 +8,7 @@ Digilent Arty A7-35T (Xilinx Artix-7 XC7A35T) with a RISC-V CPU.
 Status:
 
 - **ML-KEM-768 KeyGen, Encaps and Decaps run on the board and interoperate with OpenSSL 3.5** in both
-  directions, including implicit rejection of a modified ciphertext: 3.1 ms, 4.5 ms and 6.1 ms at 100 MHz.
+  directions, including implicit rejection of a modified ciphertext: 1.4 ms, 2.2 ms and 3.4 ms at 100 MHz.
   The same hardware runs ML-KEM-512 and ML-KEM-1024 (a firmware build option); in simulation all three
   parameter sets match the NIST keyGen and encapDecap vectors byte for byte.
 - **ML-DSA-44 KeyGen, Sign and Verify run on the board.** Verify passes all 30 NIST ACVP sigVer vectors
@@ -29,16 +29,18 @@ Status:
                  |                             rej_sampler  ML-DSA: SHAKE128 -> coefficients of A
                  |                             kem_poly     ML-KEM: NTT / INTT / BaseCaseMultiply, q = 3329
                  |                             kem_sampler  ML-KEM: SHAKE128 -> coefficients of A
+                 |                             accel_dma    RAM -> SHAKE, RAM <-> kem_poly, RAM += kem_poly
                  +--------------------------------------------------+
 ```
 
 All accelerators sit behind one bus slave, `soc/mldsa_accel.sv`, and share the SHAKE core. The same
-module is used in the simulation SoCs and in the board SoC (`board/`), which adds a UART boot loader and DDR3:
+module is used in the simulation SoCs and in the board SoC (`board/`), which adds a UART boot loader and DDR3.
+Its DMA engine is a second master on the RAM data port:
 
 ```
  VexRiscv --+-- BRAM 64 KB (boot loader + application)
   RV32IM    +-- UART 115200 ------------------------- laptop: host/*.ps1, OpenSSL 3.5
-  I$ / D$   +-- mldsa_accel (shake, poly_arith, rej_sampler, kem_poly, kem_sampler)
+  I$ / D$   +-- mldsa_accel (shake, poly_arith, rej_sampler, kem_poly, kem_sampler, accel_dma)
             +-- ddr3_wb_bridge -- ddr3_arbiter -- MIG -- DDR3L 256 MB
 ```
 
@@ -54,6 +56,7 @@ module is used in the simulation SoCs and in the board SoC (`board/`), which add
 | ML-DSA sampler | `keccak/rej_sampler.sv` | RejNTTPoly (FIPS 204 Algorithm 30): cuts the SHAKE128 stream into 3-byte groups, keeps z < q and writes 256 coefficients straight into the polynomial unit memory |
 | ML-KEM polynomial unit | `kem/kem_poly.sv` | NTT (7 layers), inverse NTT (scaled by 128^-1 = 3303) and BaseCaseMultiply (FIPS 203 Algorithms 9 to 12), q = 3329, one multiplier, Barrett reduction |
 | ML-KEM sampler | `kem/kem_sampler.sv` | SampleNTT (FIPS 203 Algorithm 7): the SHAKE128 stream as 12-bit candidates, keeps d < q, writes 256 coefficients into `kem_poly` memory |
+| DMA engine | `soc/accel_dma.sv` | Master on the RAM data port, used when the CPU leaves it free: memory into the SHAKE input; a polynomial (two coefficients per word) into `kem_poly` RAM A or B and back; memory += RAM A mod q to accumulate products |
 | Accelerator slave | `soc/mldsa_accel.sv` | All accelerators and their registers as one bus slave; register map in the file header and in `soc/mldsa_regs.h` |
 | SoC | `soc/soc.sv`, `soc/soc_vex.sv` | Simulation SoCs: PicoRV32 or VexRiscv, RAM in block RAM, console, `mldsa_accel` |
 | Board SoC | `board/rtl/` | Arty A7-35T: VexRiscv, 64 KB BRAM, UART boot loader, DDR3 through MIG with an arbiter, `mldsa_accel` |
@@ -123,11 +126,13 @@ sets differ only in how often the firmware calls each block, so `MLKEM_K = 2, 3 
 
 - **In hardware:** every hash (G = SHA3-512, H = SHA3-256, J and PRF = SHAKE256, XOF = SHAKE128),
   SampleNTT, and every NTT, inverse NTT and BaseCaseMultiply.
+- **By DMA** (`soc/accel_dma.sv`): long inputs into SHAKE (H(ek), J(z || c)), every polynomial into and
+  out of `kem_poly`, and the accumulation of the products (memory += RAM A mod q).
 - **On the CPU:** the CBD sampling (it needs only a few bits per coefficient), Compress / Decompress,
-  ByteEncode / ByteDecode and the additions.
+  ByteEncode / ByteDecode and the final additions.
 - **Matrix A is never stored.** Products run column by column: the vector polynomial of column j is loaded
   into `kem_poly` RAM B once, then each entry A[i][j] is sampled by `kem_sampler` straight into RAM A,
-  multiplied there and added to the accumulator.
+  multiplied there and added to the accumulator in memory by the DMA.
 - **Implicit rejection without a branch:** Decaps compares the re-encrypted ciphertext with the received
   one by OR-ing all byte differences, turns the result into an all-ones or all-zeros mask and selects
   between K' and J(z || c) with it.
@@ -136,12 +141,29 @@ Cycles of the same firmware on the two simulation SoCs (128 KB RAM) and time on 
 
 | | PicoRV32 | VexRiscv | VexRiscv on the board |
 |---|---|---|---|
-| ML-KEM-512 KeyGen / Encaps / Decaps | 0.76 M / 1.03 M / 1.40 M | 0.22 M / 0.33 M / 0.45 M | |
-| ML-KEM-768 KeyGen / Encaps / Decaps | 0.99 M / 1.34 M / 1.84 M | 0.31 M / 0.45 M / 0.61 M | 3.08 ms / 4.45 ms / 6.08 ms |
-| ML-KEM-1024 KeyGen / Encaps / Decaps | 1.41 M / 1.82 M / 2.49 M | 0.45 M / 0.62 M / 0.82 M | |
+| ML-KEM-512 KeyGen / Encaps / Decaps | 0.23 M / 0.46 M / 0.75 M | 0.09 M / 0.15 M / 0.24 M | |
+| ML-KEM-768 KeyGen / Encaps / Decaps | 0.33 M / 0.63 M / 1.01 M | 0.14 M / 0.22 M / 0.34 M | 1.39 ms / 2.22 ms / 3.43 ms |
+| ML-KEM-1024 KeyGen / Encaps / Decaps | 0.46 M / 0.82 M / 1.32 M | 0.20 M / 0.30 M / 0.45 M | |
 
-On VexRiscv, ML-KEM-768 Decaps spends 0.28 M cycles in the polynomial unit including data transfer and
-14 K in SampleNTT; the rest is the CPU work listed above and pushing data into SHAKE.
+### Where the time went, and the DMA
+
+A micro-benchmark of each firmware step on VexRiscv showed that the accelerators were mostly waiting: an
+NTT takes 6.3 K cycles and a BaseCaseMultiply 2.2 K, but writing a polynomial through the register window
+took 1.9 K, reading it back 2.6 K, and reading a product and adding it to the accumulator 6.3 K. Hashing the
+1184-byte ek took 35 K cycles because the CPU pushed it into SHAKE one byte at a time. Two steps, each checked
+against all NIST vectors on both CPUs:
+
+| ML-KEM-768 on VexRiscv, cycles | KeyGen | Encaps | Decaps |
+|---|---|---|---|
+| First version | 310 K | 450 K | 610 K |
+| Firmware: Compress as a multiply-high instead of a division (the constant is checked for every input), bit-sliced CBD, word-wise SHAKE input and output, 12-bit encode / decode in 3-byte groups | 210 K | 318 K | 456 K |
+| DMA (`accel_dma.sv`, 376 LUTs) | **138 K** | **221 K** | **341 K** |
+
+The DMA shares the RAM data port with the CPU and only uses cycles the CPU leaves free, so the CPU never
+waits for it; the firmware starts a transfer and polls a status bit. VexRiscv has a write-through data cache,
+so the DMA always reads current data; after the DMA has written memory the CPU reads, the firmware
+invalidates the data cache. In Encaps the polynomial unit now takes 95 K cycles (was 183 K), almost all of it
+the NTT, inverse NTT and BaseCaseMultiply themselves; the rest is CPU work (CBD, compression, encoding).
 
 ### On the board, against OpenSSL
 
@@ -159,13 +181,13 @@ ML-KEM-768 on Arty A7-35T, VexRiscv + SHAKE / NTT / sampler accelerators
 === round 1 ===
 OK    board KeyGen(seed) ek = OpenSSL ek from the same seed
 OK    OpenSSL encap -> board decap: same shared secret
-OK    one bit of byte 779 of c flipped: board key = OpenSSL key = J(z || c'), not the real secret
+OK    one bit of byte 102 of c flipped: board key = OpenSSL key = J(z || c'), not the real secret
 OK    board encap -> OpenSSL decap: same shared secret
 ...
 === board timing, CPU at 100 MHz (average of 3) ===
-KEYGEN    307,621 cycles = 3.08 ms
-ENCAPS    444,989 cycles = 4.45 ms
-DECAPS    607,570 cycles = 6.08 ms
+KEYGEN    138,646 cycles = 1.39 ms
+ENCAPS    221,560 cycles = 2.22 ms
+DECAPS    342,565 cycles = 3.43 ms
 RESULT: PASS (12 checks)
 ```
 
@@ -178,7 +200,8 @@ The first SoC used PicoRV32, a small multi-cycle core. The firmware spends most 
 (packing, sampling, register accesses to the accelerators), so the CPU matters: VexRiscv from my
 [arty35t-vexriscv](https://github.com/putnik47/arty35t-vexriscv) project (the LiteX "standard" variant:
 RV32IM, 5-stage pipeline, 4 KB instruction and data caches, Wishbone buses) runs the same C code with
-about 3x fewer cycles:
+about 3x fewer cycles (measured before the DMA, which helps PicoRV32 less because there the CPU work
+dominates):
 
 | Simulation SoC | PicoRV32 | VexRiscv | |
 |---|---|---|---|
@@ -298,9 +321,9 @@ RESULT: PASS 30/30
 Full log: `board/host/board_log.txt`. With PicoRV32 the same test took 14.8 ms per valid signature
 (the ACVP file has since been regenerated by NIST, so the case set is not exactly the same).
 
-The time now goes mostly to hashing the public key and the message (the CPU pushes them into SHAKE byte by
-byte) and to copying polynomials to and from the accelerators. A DMA that feeds SHAKE and the polynomial
-units from memory is the next step.
+The time goes mostly to hashing the public key and the message (the CPU pushes them into SHAKE byte by
+byte) and to copying polynomials to and from the accelerators. The DMA built for ML-KEM can feed SHAKE from
+memory; the ML-DSA firmware does not use it yet, and `poly_arith` has no DMA path yet.
 
 ## Implementation results
 
@@ -315,22 +338,23 @@ Vivado 2024.2, out-of-context place and route, XC7A35T speed grade -1L, 100 MHz 
 | rej_sampler (inside the SoC) | 124 | 90 | 0 | 0 | |
 | ML-KEM polynomial unit (NTT, INTT, BaseCaseMultiply) | 631 | 165 | 1.5 | 3 | 0.20 ns |
 | kem_sampler | 150 | 86 | 0 | 0 | 4.7 ns |
-| Whole SoC, PicoRV32, 16 KB RAM (ML-DSA and ML-KEM) | 6 468 (31 %) | 3 292 | 7.5 | 5 | 0.32 ns |
-| Whole SoC, PicoRV32, 64 KB RAM | 6 475 (31 %) | 3 294 | 19.5 (39 %) | 5 | 0.64 ns |
-| Whole SoC, VexRiscv, 64 KB RAM (`soc/synth_vex.tcl`) | 6 581 (32 %) | 3 533 | 24.5 (49 %) | 9 | 0.21 ns |
+| Whole SoC: VexRiscv, 64 KB RAM, all accelerators and the DMA (`soc/synth.tcl`) | 6 916 (33 %) | 3 739 | 24.5 (49 %) | 9 | 0.42 ns |
 
 Arty A7-35T board SoC, full implementation with the MIG IP and the board constraints
 (`board/build_bitstream.tcl`, 0 critical warnings):
 
 | Design | LUT | FF | BRAM | DSP | Worst slack |
 |---|---|---|---|---|---|
-| Whole board | 11 729 (56 %) | 7 956 | 24.5 (49 %) | 9 | 0.54 ns |
-| of which VexRiscv | 1 797 | 1 278 | 5 | 4 | |
-| of which accelerators (ML-DSA and ML-KEM) | 5 298 | 2 189 | 3.5 | 5 | |
-| of which ML-KEM only (kem_poly, kem_sampler) | 718 | 211 | 1.5 | 3 | |
+| Whole board | 11 452 (55 %) | 8 149 | 24.5 (49 %) | 9 | 0.50 ns |
+| of which VexRiscv | 1 789 | 1 278 | 5 | 4 | |
+| of which accelerators (ML-DSA, ML-KEM, DMA) | 5 002 | 2 382 | 3.5 | 5 | |
+| of which ML-KEM only (kem_poly, kem_sampler) | 723 | 211 | 1.5 | 3 | |
+| of which DMA (accel_dma) | 376 | 162 | 0 | 0 | |
 | of which MIG DDR3 controller | 4 315 | 3 550 | 0 | 0 | |
 
 Adding ML-KEM to an ML-DSA design costs about 720 LUTs, because the SHAKE core, the largest block, is shared.
+The board numbers vary by a few hundred LUTs between builds: the build with the DMA came out 277 LUTs
+smaller than the one before it, although the DMA itself is 376.
 
 ### Optimisation pass
 
@@ -342,16 +366,17 @@ same cycle counts and all tests still passing:
 | SHAKE wrote and read the state with variable indexes (`st[64*widx]`, `st[8*pad_byte]`), which became wide multiplexers and held the critical path | Lane shifting: input is always XORed into lane 0 and output is always read from lane 0; the rate lanes rotate by one per word and are back in order after a full block; padding is added word by word | 6 308 &rarr; 3 166 LUT, slack 0.35 &rarr; 2.77 ns |
 | The SoC RAM used a byte-enable write inside the bus `case` statement, so Vivado built about 2 000 LUTs of distributed RAM | Separate `soc_ram` module in the block RAM template style; the bus takes the read data from it one cycle later, as before | RAM in 4 RAMB36 tiles |
 | ML-DSA polynomial unit: RAM output &rarr; `sub_mod` (compare, subtract, mux) &rarr; DSP input was the critical path | The INTT operand is `a + q - b` (range 1 to 2q - 1) without the compare; the reduction after the multiplier was widened from 46 to 47 bits and removes the extra q. The Python reference checks the wider range on 200 000 extra pairs | Slack 0.10 &rarr; 0.79 ns, no extra cycle |
-| Whole SoC (ML-DSA only) | | 10 851 &rarr; 5 346 LUT (52 % &rarr; 26 %), slack 0.31 &rarr; 1.75 ns |
+| Whole SoC (PicoRV32, ML-DSA only, 16 KB RAM) | | 10 851 &rarr; 5 346 LUT (52 % &rarr; 26 %), slack 0.31 &rarr; 1.75 ns |
 
 The ML-KEM polynomial unit uses the same INTT trick (`(q - zeta) * (a + q - b)`), and its gamma ROM output
 is registered before the multiplier: without that register the ROM-to-DSP path failed timing by 0.1 ns.
 
 Still open:
 
-- **Data transfer dominates** the firmware-driven products: the CPU copies coefficients one word at a time.
-  A DMA or keeping vectors in accelerator memory is the next step for speed (the samplers already removed
-  the copy of A).
+- **ML-DSA still copies through the CPU.** ML-KEM moves all its data by DMA now; the ML-DSA firmware still
+  copies coefficients one word at a time and pushes the message into SHAKE byte by byte.
+- **CBD and compression on the CPU** are now the largest part of ML-KEM (about half of Encaps). A CBD
+  sampler fed by SHAKE, like `kem_sampler`, would remove most of it.
 - **NTT throughput**: one butterfly every 6 or 7 cycles. A pipelined butterfly with banked coefficient memory
   would reach one butterfly per cycle (about 1 000 cycles per NTT).
 
@@ -363,7 +388,8 @@ Still open:
 4. ~~Sign and KeyGen on the board, signatures checked with OpenSSL 3.5.~~ Done.
 5. ~~ML-KEM (FIPS 203): all three parameter sets on the same hardware, board demo against OpenSSL 3.5.~~ Done.
 6. ~~VexRiscv instead of PicoRV32.~~ Done, about 3x fewer cycles.
-7. DMA from memory into SHAKE and the polynomial units.
+7. ~~DMA from memory into SHAKE and the polynomial units.~~ Done for ML-KEM: about 2x fewer cycles with the
+   firmware changes.
 8. Key seeds from an on-chip entropy source instead of the laptop.
 
 ## Running
@@ -381,6 +407,7 @@ make -C soc/fw_mlkem && make -C soc FW=mlkem K=3     # ML-KEM-768 (K=2: 512, K=4
 make -C soc CPU=vex FW=mlkem K=3                     # the same on VexRiscv
 make -C kem TOP=kem_sampler                          # one block's tests
 vivado -mode batch -source synth_shake.tcl           # from keccak/, out-of-context P&R
+vivado -mode batch -source synth.tcl                 # from soc/, the VexRiscv SoC, reports in soc/reports/
 ```
 
 Board (from `board/`; Vivado 2024.2 on Windows, firmware built with the same RISC-V gcc):

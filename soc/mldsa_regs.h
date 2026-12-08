@@ -33,6 +33,28 @@
 #define KPOLY_SEL    (MLDSA_BASE + 0x300004u)
 #define KSMP_CTRL    (MLDSA_BASE + 0x300008u)
 #define KPOLY_COEF   ((volatile uint32_t *)(MLDSA_BASE + 0x301000u))
+#define DMA_ADDR     (MLDSA_BASE + 0x30000Cu)
+#define DMA_CTRL     (MLDSA_BASE + 0x300010u)
+enum { DMA_MEM2SHAKE = 0, DMA_MEM2POLY = 1, DMA_POLY2MEM = 2, DMA_POLYADD = 3 };
+#define DMA_RAM_B    (1u << 2)
+#define DMA_LAST     (1u << 3)
+
+// Start a DMA transfer (accel_dma.sv) and wait for it. addr: word-aligned, in RAM.
+static inline void dma_run(const void *addr, uint32_t ctrl)
+{
+    REG(DMA_ADDR) = (uint32_t)addr;
+    REG(DMA_CTRL) = ctrl;
+    while (REG(DMA_CTRL) & 1) ;
+}
+
+// After the DMA has written memory the CPU reads, drop stale lines from the VexRiscv D-cache
+// (write-through, so nothing is lost; custom instruction, as LiteX uses). PicoRV32 has no cache.
+static inline void dcache_invalidate(void)
+{
+#ifdef CPU_VEX
+    __asm volatile(".word 0x0000500F" ::: "memory");
+#endif
+}
 
 static inline uint32_t cycles(void)
 {

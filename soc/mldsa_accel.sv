@@ -23,6 +23,10 @@
 //   0x30_0008  kem sampler CTRL W: bit0 start   R: bit0 busy
 //              SampleNTT: takes the SHAKE output (start SHAKE128 and absorb rho || j || i first) and writes
 //              256 coefficients to kem poly RAM A; kem poly must be idle and the CPU must not use the window
+//   0x30_000C  DMA ADDR     byte address in RAM (word-aligned)
+//   0x30_0010  DMA CTRL     W: start; bits1:0 op (0 MEM2SHAKE, 1 MEM2POLY, 2 POLY2MEM, 3 POLYADD),
+//                           bit2 RAM (MEM2POLY: 0 = A, 1 = B), bit3 last (MEM2SHAKE), bits27:16 length
+//                           in bytes (MEM2SHAKE)   R: bit0 busy   (accel_dma.sv)
 //   0x30_1000  kem poly coefficient window, word i = coefficient i (idle only)
 module mldsa_accel #(
     parameter string ZETA_FILE     = "../ntt/zetas.mem",
@@ -36,7 +40,14 @@ module mldsa_accel #(
     input  logic [31:0] wdata,
     input  logic [3:0]  wstrb,
     output logic        ready,
-    output logic [31:0] rdata
+    output logic [31:0] rdata,
+    // DMA master port on the SoC RAM (accel_dma.sv); tie dma_gnt to 0 in a SoC without DMA
+    output logic        dma_req,
+    output logic        dma_we,
+    output logic [29:0] dma_addr,
+    output logic [31:0] dma_wdata,
+    input  logic        dma_gnt,
+    input  logic [31:0] dma_rdata
 );
     wire       req      = sel && !mem_ready_any;
     wire       is_write = |wstrb;
@@ -63,6 +74,17 @@ module mldsa_accel #(
 
     logic        ks_in_ready;                        // kem_sampler takes SHAKE output (declared below)
 
+    // DMA engine (accel_dma.sv): drives the SHAKE input and the kem_poly port while it runs
+    logic        d_start, d_busy, d_sh_valid, d_sh_last, d_kp_own, d_kp_sel, d_kp_we;
+    logic [1:0]  d_op;
+    logic        d_ram, d_last;
+    logic [31:0] d_addr;
+    logic [11:0] d_len;
+    logic [63:0] d_sh_data;
+    logic [3:0]  d_sh_bytes;
+    logic [7:0]  d_kp_addr;
+    logic [11:0] d_kp_wdata;
+
     // ---------------- shake ----------------
     logic        s_start, s_in_valid, s_in_last, s_in_ready, s_out_valid, s_out_ready;
     logic [1:0]  s_mode;
@@ -71,7 +93,8 @@ module mldsa_accel #(
 
     shake u_shake (
         .clk, .rst, .start(s_start), .mode(s_mode),
-        .in_valid(s_in_valid), .in_data(s_in_data), .in_bytes(s_in_bytes), .in_last(s_in_last),
+        .in_valid(d_busy ? d_sh_valid : s_in_valid), .in_data(d_busy ? d_sh_data : s_in_data),
+        .in_bytes(d_busy ? d_sh_bytes : s_in_bytes), .in_last(d_busy ? d_sh_last : s_in_last),
         .in_ready(s_in_ready), .out_valid(s_out_valid), .out_data(s_out_data),
         .out_ready(s_out_ready | r_in_ready | ks_in_ready));
 
@@ -94,9 +117,21 @@ module mldsa_accel #(
 
     kem_poly #(.ZETA_FILE(KEM_ZETA_FILE)) u_kpoly (
         .clk, .rst, .start(k_start), .op(k_op), .busy(k_busy), .done(k_done),
-        .ext_sel(!ks_busy && k_sel), .ext_we(ks_busy ? ks_we : k_we),
-        .ext_addr(ks_busy ? ks_addr : addr[9:2]), .ext_wdata(ks_busy ? ks_wdata : wdata[11:0]),
+        .ext_sel(ks_busy ? 1'b0 : d_kp_own ? d_kp_sel : k_sel),
+        .ext_we(ks_busy ? ks_we : d_kp_own ? d_kp_we : k_we),
+        .ext_addr(ks_busy ? ks_addr : d_kp_own ? d_kp_addr : addr[9:2]),
+        .ext_wdata(ks_busy ? ks_wdata : d_kp_own ? d_kp_wdata : wdata[11:0]),
         .ext_rdata(k_rdata));
+
+    accel_dma u_dma (
+        .clk, .rst, .start(d_start), .op(d_op), .ram(d_ram), .last(d_last), .addr(d_addr), .len(d_len),
+        .busy(d_busy),
+        .mem_req(dma_req), .mem_we(dma_we), .mem_addr(dma_addr), .mem_wdata(dma_wdata),
+        .mem_gnt(dma_gnt), .mem_rdata(dma_rdata),
+        .sh_valid(d_sh_valid), .sh_data(d_sh_data), .sh_bytes(d_sh_bytes), .sh_last(d_sh_last),
+        .sh_ready(s_in_ready),
+        .kp_own(d_kp_own), .kp_sel(d_kp_sel), .kp_we(d_kp_we), .kp_addr(d_kp_addr),
+        .kp_wdata(d_kp_wdata), .kp_rdata(k_rdata));
 
     kem_sampler u_ksmp (
         .clk, .rst, .start(ks_start), .busy(ks_busy), .done(),
@@ -113,6 +148,7 @@ module mldsa_accel #(
         r_start     <= 1'b0;
         k_start     <= 1'b0;
         ks_start    <= 1'b0;
+        d_start     <= 1'b0;
         if (p_done) p_done_sticky <= 1'b1;
         if (k_done) k_done_sticky <= 1'b1;
 
@@ -180,20 +216,26 @@ module mldsa_accel #(
                         end
                     end else begin
                         if (is_write) begin
-                            case (addr[3:2])
-                                2'd0: begin
+                            case (addr[4:2])
+                                3'd0: begin
                                           k_op <= wdata[1:0];
                                           if (wdata[8]) begin k_start <= 1'b1; k_done_sticky <= 1'b0; end
                                       end
-                                2'd1: k_sel <= wdata[0];
-                                2'd2: ks_start <= wdata[0];
+                                3'd1: k_sel <= wdata[0];
+                                3'd2: ks_start <= wdata[0];
+                                3'd3: d_addr <= wdata;
+                                3'd4: begin
+                                          d_op <= wdata[1:0]; d_ram <= wdata[2]; d_last <= wdata[3];
+                                          d_len <= wdata[27:16]; d_start <= 1'b1;
+                                      end
                                 default: ;
                             endcase
                         end
-                        case (addr[3:2])
-                            2'd0:    rdata <= {30'b0, k_done_sticky, k_busy};
-                            2'd1:    rdata <= {31'b0, k_sel};
-                            2'd2:    rdata <= {31'b0, ks_busy | ks_start};
+                        case (addr[4:2])
+                            3'd0:    rdata <= {30'b0, k_done_sticky, k_busy};
+                            3'd1:    rdata <= {31'b0, k_sel};
+                            3'd2:    rdata <= {31'b0, ks_busy | ks_start};
+                            3'd4:    rdata <= {31'b0, d_busy | d_start};   // busy from the start write on
                             default: rdata <= '0;
                         endcase
                         ready <= 1'b1;

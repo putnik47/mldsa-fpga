@@ -20,8 +20,6 @@ verify/acvp/
 soc/fw_mldsa/firmware.elf
 soc/fw_mldsa/firmware.bin
 soc/fw_mldsa/firmware.hex
-soc/reports_64k/
-soc/reports_vex/
 # board build outputs
 board/build/
 board/reports/

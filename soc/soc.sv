@@ -47,9 +47,17 @@ module soc #(
     logic        ram_ready;
     wire         ram_en = req && (region == 8'h00);
 
+    // the accelerator DMA uses the RAM in cycles the CPU leaves free
+    logic        dma_req, dma_we;
+    logic [29:0] dma_addr;
+    logic [31:0] dma_wdata;
+    wire         dma_gnt = dma_req && !ram_en;
+
     soc_ram #(.WORDS(MEM_WORDS), .INIT(FIRMWARE)) u_ram (
-        .clk, .en(ram_en), .we(mem_wstrb), .addr(mem_addr[$clog2(MEM_WORDS)+1:2]),
-        .wdata(mem_wdata), .rdata(ram_rdata));
+        .clk, .en(ram_en | dma_gnt),
+        .we(ram_en ? mem_wstrb : {4{dma_gnt && dma_we}}),
+        .addr(ram_en ? mem_addr[$clog2(MEM_WORDS)+1:2] : dma_addr[$clog2(MEM_WORDS)-1:0]),
+        .wdata(ram_en ? mem_wdata : dma_wdata), .rdata(ram_rdata));
 
     // ---------------- ML-DSA accelerators ----------------
     logic        acc_ready;
@@ -58,7 +66,8 @@ module soc #(
     mldsa_accel #(.ZETA_FILE(ZETA_FILE), .KEM_ZETA_FILE(KEM_ZETA_FILE)) u_accel (
         .clk, .rst, .sel(mem_valid && region == 8'h04), .mem_ready_any(mem_ready),
         .addr(mem_addr[21:0]), .wdata(mem_wdata), .wstrb(mem_wstrb),
-        .ready(acc_ready), .rdata(acc_rdata));
+        .ready(acc_ready), .rdata(acc_rdata),
+        .dma_req, .dma_we, .dma_addr, .dma_wdata, .dma_gnt, .dma_rdata(ram_rdata));
 
     // ---------------- console, exit, unmapped ----------------
     logic other_ready;

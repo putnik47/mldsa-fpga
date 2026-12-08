@@ -99,7 +99,10 @@ module board_core #(
     wire d_ddr = !d_io && (d_adr[29:26] == 4'h1);
     wire d_ram = !d_io && !d_ddr;
 
-    // ---------------- BRAM: port A = iBus, port B = dBus ----------------
+    // ---------------- BRAM: port A = iBus, port B = dBus and the accelerator DMA (dBus first) ----------------
+    wire        dma_req, dma_we;
+    wire [29:0] dma_addr;
+    wire [31:0] dma_wdata;
     reg [31:0] mem [0:MEM_WORDS-1];
     initial if (FIRMWARE_FILE != "") $readmemh(FIRMWARE_FILE, mem);
 
@@ -107,6 +110,11 @@ module board_core #(
     reg        i_ram_ack = 1'b0, d_ram_ack = 1'b0;
     wire i_ram_req = i_cyc && i_stb && !i_ddr && !i_ram_ack;
     wire d_ram_req = d_cyc && d_stb && d_ram  && !d_ram_ack;
+    wire dma_gnt   = dma_req && !d_ram_req;
+    // one write port for both masters, so that synthesis still infers block RAM
+    wire [AW-1:0] b_addr  = dma_gnt ? dma_addr[AW-1:0] : d_adr[AW-1:0];
+    wire [3:0]    b_we    = (d_ram_req && d_we) ? d_sel : {4{dma_gnt && dma_we}};
+    wire [31:0]   b_wdata = dma_gnt ? dma_wdata : d_dat_w;
 
     always @(posedge clk) begin
         mem_qa    <= mem[i_adr[AW-1:0]];
@@ -114,10 +122,9 @@ module board_core #(
     end
     integer b;
     always @(posedge clk) begin
-        if (d_ram_req && d_we)
-            for (b = 0; b < 4; b = b + 1)
-                if (d_sel[b]) mem[d_adr[AW-1:0]][b*8 +: 8] <= d_dat_w[b*8 +: 8];
-        mem_qb    <= mem[d_adr[AW-1:0]];
+        for (b = 0; b < 4; b = b + 1)
+            if (b_we[b]) mem[b_addr][b*8 +: 8] <= b_wdata[b*8 +: 8];
+        mem_qb    <= mem[b_addr];
         d_ram_ack <= d_ram_req && !reset;
     end
 
@@ -236,7 +243,9 @@ module board_core #(
         .clk (clk), .rst (reset),
         .sel (acc_sel), .mem_ready_any (d_ack),
         .addr (io_addr[21:0]), .wdata (d_dat_w), .wstrb (io_wstrb),
-        .ready (acc_ready), .rdata (acc_rdata));
+        .ready (acc_ready), .rdata (acc_rdata),
+        .dma_req (dma_req), .dma_we (dma_we), .dma_addr (dma_addr), .dma_wdata (dma_wdata),
+        .dma_gnt (dma_gnt), .dma_rdata (mem_qb));
 
     // IO addresses with no device answer 0 instead of hanging the core
     reg nul_ack = 1'b0;

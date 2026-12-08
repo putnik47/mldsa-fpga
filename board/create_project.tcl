@@ -26,6 +26,7 @@ add_files -norecurse {
     ../ntt/poly_arith.sv
     ../kem/kem_poly.sv
     ../kem/kem_sampler.sv
+    ../soc/accel_dma.sv
     ../soc/mldsa_accel.sv
     ./rtl/board_core.v
     ./rtl/board_top.v
