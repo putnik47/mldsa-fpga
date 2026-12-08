@@ -28,7 +28,8 @@
 //              256 coefficients to kem poly RAM A (kem_cbd.sv); same rules as the kem sampler
 //   0x30_000C  DMA ADDR     byte address in RAM (word-aligned)
 //   0x30_0010  DMA CTRL     W: start; bits1:0 op (0 MEM2SHAKE, 1 MEM2POLY, 2 POLY2MEM, 3 POLYADD),
-//                           bit2 RAM (MEM2POLY: 0 = A, 1 = B), bit3 last (MEM2SHAKE), bits27:16 length
+//                           bit2 RAM (MEM2POLY: 0 = A, 1 = B), bit3 last (MEM2SHAKE), bit4 polynomial
+//                           unit (0 = kem_poly, 1 = poly_arith), bits27:16 length
 //                           in bytes (MEM2SHAKE)   R: bit0 busy   (accel_dma.sv)
 //   0x30_1000  kem poly coefficient window, word i = coefficient i (idle only)
 module mldsa_accel #(
@@ -69,25 +70,28 @@ module mldsa_accel #(
     logic [7:0]  r_addr;
     logic [22:0] r_wdata;
 
-    poly_arith #(.ZETA_FILE(ZETA_FILE)) u_poly (
-        .clk, .rst, .start(p_start), .op(p_op), .busy(p_busy), .done(p_done),
-        .ext_sel(r_busy | p_sel), .ext_we(r_busy ? r_we : p_we),
-        .ext_addr(r_busy ? r_addr : addr[9:2]), .ext_wdata(r_busy ? r_wdata : wdata[22:0]),
-        .ext_rdata(p_rdata));
-
-    logic        ks_in_ready;                        // kem_sampler takes SHAKE output (declared below)
-    logic        kc_in_ready;                        // kem_cbd takes SHAKE output (declared below)
-
-    // DMA engine (accel_dma.sv): drives the SHAKE input and the kem_poly port while it runs
-    logic        d_start, d_busy, d_sh_valid, d_sh_last, d_kp_own, d_kp_sel, d_kp_we;
+    // DMA engine signals (accel_dma.sv), declared here because poly_arith uses them
+    logic        d_start, d_busy, d_sh_valid, d_sh_last, d_kp_own, d_dp_own, d_kp_sel, d_kp_we;
     logic [1:0]  d_op;
-    logic        d_ram, d_last;
+    logic        d_ram, d_last, d_dsa;
     logic [31:0] d_addr;
     logic [11:0] d_len;
     logic [63:0] d_sh_data;
     logic [3:0]  d_sh_bytes;
     logic [7:0]  d_kp_addr;
-    logic [11:0] d_kp_wdata;
+    logic [22:0] d_kp_wdata;
+
+    poly_arith #(.ZETA_FILE(ZETA_FILE)) u_poly (
+        .clk, .rst, .start(p_start), .op(p_op), .busy(p_busy), .done(p_done),
+        .ext_sel(r_busy | (d_dp_own ? d_kp_sel : p_sel)),
+        .ext_we(r_busy ? r_we : d_dp_own ? d_kp_we : p_we),
+        .ext_addr(r_busy ? r_addr : d_dp_own ? d_kp_addr : addr[9:2]),
+        .ext_wdata(r_busy ? r_wdata : d_dp_own ? d_kp_wdata : wdata[22:0]),
+        .ext_rdata(p_rdata));
+
+    logic        ks_in_ready;                        // kem_sampler takes SHAKE output (declared below)
+    logic        kc_in_ready;                        // kem_cbd takes SHAKE output (declared below)
+
 
     // ---------------- shake ----------------
     logic        s_start, s_in_valid, s_in_last, s_in_ready, s_out_valid, s_out_ready;
@@ -132,18 +136,19 @@ module mldsa_accel #(
         .ext_sel(smp_busy ? 1'b0 : d_kp_own ? d_kp_sel : k_sel),
         .ext_we(smp_busy ? smp_we : d_kp_own ? d_kp_we : k_we),
         .ext_addr(smp_busy ? smp_addr : d_kp_own ? d_kp_addr : addr[9:2]),
-        .ext_wdata(smp_busy ? smp_wdata : d_kp_own ? d_kp_wdata : wdata[11:0]),
+        .ext_wdata(smp_busy ? smp_wdata : d_kp_own ? d_kp_wdata[11:0] : wdata[11:0]),
         .ext_rdata(k_rdata));
 
     accel_dma u_dma (
-        .clk, .rst, .start(d_start), .op(d_op), .ram(d_ram), .last(d_last), .addr(d_addr), .len(d_len),
+        .clk, .rst, .start(d_start), .op(d_op), .ram(d_ram), .last(d_last), .dsa(d_dsa),
+        .addr(d_addr), .len(d_len),
         .busy(d_busy),
         .mem_req(dma_req), .mem_we(dma_we), .mem_addr(dma_addr), .mem_wdata(dma_wdata),
         .mem_gnt(dma_gnt), .mem_rdata(dma_rdata),
         .sh_valid(d_sh_valid), .sh_data(d_sh_data), .sh_bytes(d_sh_bytes), .sh_last(d_sh_last),
         .sh_ready(s_in_ready),
-        .kp_own(d_kp_own), .kp_sel(d_kp_sel), .kp_we(d_kp_we), .kp_addr(d_kp_addr),
-        .kp_wdata(d_kp_wdata), .kp_rdata(k_rdata));
+        .kp_own(d_kp_own), .dp_own(d_dp_own), .kp_sel(d_kp_sel), .kp_we(d_kp_we), .kp_addr(d_kp_addr),
+        .kp_wdata(d_kp_wdata), .kp_rdata(k_rdata), .dp_rdata(p_rdata));
 
     kem_sampler u_ksmp (
         .clk, .rst, .start(ks_start), .busy(ks_busy), .done(),
@@ -245,6 +250,7 @@ module mldsa_accel #(
                                 3'd5: begin kc_start <= wdata[0]; kc_eta3 <= wdata[1]; end
                                 3'd4: begin
                                           d_op <= wdata[1:0]; d_ram <= wdata[2]; d_last <= wdata[3];
+                                          d_dsa <= wdata[4];
                                           d_len <= wdata[27:16]; d_start <= 1'b1;
                                       end
                                 default: ;

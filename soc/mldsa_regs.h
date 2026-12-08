@@ -39,6 +39,7 @@
 enum { DMA_MEM2SHAKE = 0, DMA_MEM2POLY = 1, DMA_POLY2MEM = 2, DMA_POLYADD = 3 };
 #define DMA_RAM_B    (1u << 2)
 #define DMA_LAST     (1u << 3)
+#define DMA_DSA      (1u << 4)            // polynomial ops on poly_arith (ML-DSA) instead of kem_poly
 
 // Start a DMA transfer (accel_dma.sv) and wait for it. addr: word-aligned, in RAM.
 static inline void dma_run(const void *addr, uint32_t ctrl)

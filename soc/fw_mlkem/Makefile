@@ -8,13 +8,13 @@ SRC = start.S main.c mlkem.c
 
 all: firmware_k2.hex firmware_k3.hex firmware_k4.hex firmware_vex_k2.hex firmware_vex_k3.hex firmware_vex_k4.hex
 
-firmware_k%.hex: $(SRC) mlkem.h vectors_k%.h ../mldsa_regs.h link.ld Makefile
+firmware_k%.hex: $(SRC) mlkem.h vectors_k%.h ../mldsa_regs.h ../shake_io.h link.ld Makefile
 	$(RV)gcc $(CFLAGS) -DMLKEM_K=$* -T link.ld $(SRC) -o firmware_k$*.elf
 	$(RV)objcopy -O binary firmware_k$*.elf firmware_k$*.bin
 	python3 ../firmware/bin2hex.py firmware_k$*.bin $@ 32768
 	$(RV)size firmware_k$*.elf
 
-firmware_vex_k%.hex: $(SRC) mlkem.h vectors_k%.h ../mldsa_regs.h link.ld Makefile
+firmware_vex_k%.hex: $(SRC) mlkem.h vectors_k%.h ../mldsa_regs.h ../shake_io.h link.ld Makefile
 	$(RV)gcc $(CFLAGS) -DCPU_VEX -DMLKEM_K=$* -T link.ld $(SRC) -o firmware_vex_k$*.elf
 	$(RV)objcopy -O binary firmware_vex_k$*.elf firmware_vex_k$*.bin
 	python3 ../firmware/bin2hex.py firmware_vex_k$*.bin $@ 32768

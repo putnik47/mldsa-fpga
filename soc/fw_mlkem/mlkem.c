@@ -7,6 +7,7 @@
 // RAM B once, and each matrix entry is sampled straight into RAM A and multiplied there.
 #include <stdint.h>
 #include "../mldsa_regs.h"
+#include "../shake_io.h"
 #include "mlkem.h"
 
 #define K    MLKEM_K
@@ -45,104 +46,14 @@ static void kp_run(int op)
     while (!(REG(KPOLY_CTRL) & 2)) ;
 }
 
-// ---------------- SHAKE / SHA3 accelerator, streaming ----------------
-// Input is pushed in 8-byte words; a full word is only pushed when more data follows,
-// so that the final word (0..8 bytes) can carry the 'last' flag.
-static uint8_t  sh_in[8], sh_out[8];
-static uint32_t sh_in_n, sh_out_pos, sh_done;
-
-static void sh_start(int mode)
-{
-    REG(SHAKE_CTRL) = 1 | (mode << 1);
-    sh_in_n = 0;
-    sh_out_pos = 8;
-    sh_done = 0;
-}
-static void sh_push(int last)
-{
-    uint32_t lo = 0, hi = 0;
-    for (uint32_t i = 0; i < sh_in_n; i++) {
-        if (i < 4) lo |= (uint32_t)sh_in[i] << (8 * i);
-        else       hi |= (uint32_t)sh_in[i] << (8 * (i - 4));
-    }
-    while (!(REG(SHAKE_STAT) & 1)) ;
-    REG(SHAKE_IN_LO) = lo;
-    REG(SHAKE_IN_HI) = hi;
-    REG(SHAKE_PUSH) = sh_in_n | (last << 8);
-    sh_in_n = 0;
-}
-static inline uint32_t ld32(const uint8_t *p)          // little-endian load, any alignment
-{
-    if (((uintptr_t)p & 3) == 0) return *(const uint32_t *)p;
-    return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
-}
-static void sh_absorb(const uint8_t *p, uint32_t n)
-{
-    while (n) {
-        if (sh_in_n == 8) sh_push(0);
-        if (sh_in_n == 0 && n > 8) {                    // whole word straight from memory (more data follows)
-            uint32_t lo = ld32(p), hi = ld32(p + 4);
-            while (!(REG(SHAKE_STAT) & 1)) ;
-            REG(SHAKE_IN_LO) = lo;
-            REG(SHAKE_IN_HI) = hi;
-            REG(SHAKE_PUSH) = 8;
-            p += 8;
-            n -= 8;
-            continue;
-        }
-        sh_in[sh_in_n++] = *p++;
-        n--;
-    }
-}
-static void sh_finish(void) { if (!sh_done) sh_push(1); }
-
-// Long word-aligned input goes to SHAKE by DMA; 'final' = nothing follows, so the DMA ends the message.
-// Otherwise 1..8 bytes stay for the CPU path, which pushes a full word only when more data follows.
-static void sh_absorb_seg(const uint8_t *p, uint32_t n, int final)
-{
-    if (sh_in_n == 0 && ((uintptr_t)p & 3) == 0 && n >= 64) {
-        uint32_t m = final ? n : (n - 1) & ~7u;
-        dma_run(p, DMA_MEM2SHAKE | (final ? DMA_LAST : 0) | (m << 16));
-        if (final) { sh_done = 1; return; }
-        p += m;
-        n -= m;
-    }
-    sh_absorb(p, n);
-}
-static uint8_t sh_byte(void)
-{
-    if (sh_out_pos == 8) {
-        while (!(REG(SHAKE_STAT) & 2)) ;
-        uint32_t lo = REG(SHAKE_OUT_LO), hi = REG(SHAKE_OUT_HI);
-        REG(SHAKE_POP) = 1;
-        for (int i = 0; i < 4; i++) { sh_out[i] = lo >> (8 * i); sh_out[i + 4] = hi >> (8 * i); }
-        sh_out_pos = 0;
-    }
-    return sh_out[sh_out_pos++];
-}
-static void sh_read(uint8_t *o, uint32_t n)
-{
-    while (n && sh_out_pos != 8) { *o++ = sh_byte(); n--; }
-    for (; n >= 8; n -= 8, o += 8) {                    // whole output words straight to memory
-        while (!(REG(SHAKE_STAT) & 2)) ;
-        uint32_t lo = REG(SHAKE_OUT_LO), hi = REG(SHAKE_OUT_HI);
-        REG(SHAKE_POP) = 1;
-        if (((uintptr_t)o & 3) == 0) {
-            ((uint32_t *)o)[0] = lo;
-            ((uint32_t *)o)[1] = hi;
-        } else {
-            for (int i = 0; i < 4; i++) { o[i] = lo >> (8 * i); o[i + 4] = hi >> (8 * i); }
-        }
-    }
-    while (n--) *o++ = sh_byte();
-}
+// ---------------- SHAKE / SHA3 accelerator: soc/shake_io.h ----------------
 
 // hash of a || b with the given mode, outn bytes of output
 static void hash2(int mode, const uint8_t *a, uint32_t an, const uint8_t *b, uint32_t bn, uint8_t *out, uint32_t outn)
 {
     sh_start(mode);
-    sh_absorb_seg(a, an, bn == 0);
-    if (bn) sh_absorb_seg(b, bn, 1);
+    sh_absorb(a, an);
+    sh_absorb(b, bn);
     sh_finish();
     sh_read(out, outn);
 }

@@ -5,6 +5,7 @@
 // Shared by the simulation firmware (main.c) and the board firmware (board/fw/main.c).
 #include <stdint.h>
 #include "../mldsa_regs.h"
+#include "../shake_io.h"
 #include "mldsa44.h"
 
 // 1: ExpandA coefficients come from the rej_sampler block straight into poly RAM B
@@ -35,13 +36,24 @@ void *memset(void *d, int c, unsigned n) { uint8_t *p = d; while (n--) *p++ = c;
 void *memcpy(void *d, const void *s, unsigned n) { uint8_t *p = d; const uint8_t *q = s; while (n--) *p++ = *q++; return d; }
 
 // ---------------- polynomial accelerator ----------------
+// Polynomials move by DMA (accel_dma.sv, ML-DSA mode: one coefficient per word) when they are in the RAM;
+// the CPU copies through the coefficient window otherwise (DDR3 on the board).
 static void poly_write(int ram, const uint32_t *p)
 {
+    if (sh_dma_ok((const uint8_t *)p)) {
+        dma_run(p, DMA_DSA | DMA_MEM2POLY | (ram == RAM_B ? DMA_RAM_B : 0));
+        return;
+    }
     REG(POLY_SEL) = ram;
     for (int i = 0; i < 256; i++) POLY_COEF[i] = p[i];
 }
-static void poly_read(int ram, uint32_t *p)
+static void poly_read(int ram, uint32_t *p)               // the CPU reads p next
 {
+    if (ram == RAM_A && sh_dma_ok((const uint8_t *)p)) {
+        dma_run(p, DMA_DSA | DMA_POLY2MEM);
+        dcache_invalidate();
+        return;
+    }
     REG(POLY_SEL) = ram;
     for (int i = 0; i < 256; i++) p[i] = POLY_COEF[i];
 }
@@ -51,54 +63,21 @@ static void poly_run(int op)
     while (!(REG(POLY_CTRL) & 2)) ;
 }
 
-// ---------------- SHAKE accelerator, streaming ----------------
-// Input is pushed in 8-byte words; a full word is only pushed when more data follows,
-// so that the final word (0..8 bytes) can carry the 'last' flag.
-static uint8_t  sh_in[8], sh_out[8];
-static uint32_t sh_in_n, sh_out_pos;
-
-static void sh_start(int mode)
-{
-    REG(SHAKE_CTRL) = 1 | (mode << 1);
-    sh_in_n = 0;
-    sh_out_pos = 8;
-}
-static void sh_push(int last)
-{
-    uint32_t lo = 0, hi = 0;
-    for (uint32_t i = 0; i < sh_in_n; i++) {
-        if (i < 4) lo |= (uint32_t)sh_in[i] << (8 * i);
-        else       hi |= (uint32_t)sh_in[i] << (8 * (i - 4));
-    }
-    while (!(REG(SHAKE_STAT) & 1)) ;
-    REG(SHAKE_IN_LO) = lo;
-    REG(SHAKE_IN_HI) = hi;
-    REG(SHAKE_PUSH) = sh_in_n | (last << 8);
-    sh_in_n = 0;
-}
-static void sh_absorb(const uint8_t *p, uint32_t n)
-{
-    while (n--) {
-        if (sh_in_n == 8) sh_push(0);
-        sh_in[sh_in_n++] = *p++;
-    }
-}
-static void sh_finish(void) { sh_push(1); }
-static uint8_t sh_byte(void)
-{
-    if (sh_out_pos == 8) {
-        while (!(REG(SHAKE_STAT) & 2)) ;
-        uint32_t lo = REG(SHAKE_OUT_LO), hi = REG(SHAKE_OUT_HI);
-        REG(SHAKE_POP) = 1;
-        for (int i = 0; i < 4; i++) { sh_out[i] = lo >> (8 * i); sh_out[i + 4] = hi >> (8 * i); }
-        sh_out_pos = 0;
-    }
-    return sh_out[sh_out_pos++];
-}
-static void sh_read(uint8_t *o, uint32_t n) { while (n--) *o++ = sh_byte(); }
+// ---------------- SHAKE accelerator: soc/shake_io.h (long blocks by DMA) ----------------
 
 // ---------------- helpers ----------------
 static inline uint32_t addq(uint32_t a, uint32_t b) { uint32_t s = a + b; return s >= Q ? s - Q : s; }
+
+// acc += RAM A mod q
+static void poly_acc(uint32_t *acc)
+{
+    if (sh_dma_ok((const uint8_t *)acc)) {
+        dma_run(acc, DMA_DSA | DMA_POLYADD);
+        return;
+    }
+    REG(POLY_SEL) = RAM_A;
+    for (int k = 0; k < 256; k++) acc[k] = addq(acc[k], POLY_COEF[k]);
+}
 static inline uint32_t subq(uint32_t a, uint32_t b) { return a >= b ? a - b : a + Q - b; }
 
 // nb bits (nb <= 25) at bit position pos, little-endian bit order (FIPS 204 BitsToBytes)
@@ -249,9 +228,8 @@ int mldsa44_verify(const uint8_t *pk, const uint8_t *msg, uint32_t mlen, const u
 #endif
             poly_write(RAM_A, zhat[j]);
             poly_run(OP_PWM);
-            poly_read(RAM_A, tmp);
+            poly_acc(acc);                                     // acc += A[i][j] * zhat[j]
             prof_poly += cycles() - tp;
-            for (int k = 0; k < 256; k++) acc[k] = addq(acc[k], tmp[k]);
         }
         poly_write(RAM_A, acc);
         poly_run(OP_INTT);
@@ -343,8 +321,7 @@ static void a_times(const uint8_t *rho, uint32_t v_hat[LL][256], uint32_t out[KK
             prof_expand += cycles() - te;
             poly_write(RAM_A, v_hat[j]);
             poly_run(OP_PWM);
-            poly_read(RAM_A, tmp);
-            for (int k = 0; k < 256; k++) out[i][k] = addq(out[i][k], tmp[k]);
+            poly_acc(out[i]);                                  // out[i] += A[i][j] * v_hat[j]
         }
         poly_write(RAM_A, out[i]);
         poly_run(OP_INTT);
