@@ -4,6 +4,11 @@
 //   'K' + 32-byte seed       KeyGen. Keeps the secret key in BRAM, prints "PK <hex>" (1312 bytes).
 //   'S' + u32 length + data  Sign the data (pure ML-DSA, empty context, deterministic: rnd = 0) with the
 //                            key from 'K'. The data goes to DDR3 first. Prints "SIG <hex>" (2420 bytes).
+//   'k'                      KeyGen with the seed from the on-chip entropy source (soc/trng_io.h); the seed
+//                            never leaves the chip. Prints "PK <hex>" like 'K'.
+//   's' + u32 length + data  Hedged signing (the FIPS 204 default): rnd is 32 fresh bytes from the entropy
+//                            source, so every signature of the same data differs. Otherwise like 'S'.
+// The host side of 'k' and 's': host/trng_sign.ps1.
 //   'T' + u32 length + file  NIST test: the case file from host/make_cases.py goes to DDR3, every case is
 //                            verified, one line per case, then "RESULT: PASS|FAIL <right>/<total>".
 // Case file: u32 number of cases, then per case u32 tcId, u32 expected (1 valid / 0 invalid),
@@ -13,6 +18,8 @@
 #include "board.h"
 #include "../../soc/mldsa_regs.h"
 #include "../../soc/fw_mldsa/mldsa44.h"
+#include "../../soc/shake_io.h"
+#include "../../soc/trng_io.h"
 
 #ifndef UART_DIVIDER
 #define UART_DIVIDER 868          // 100 MHz / 115200; the simulation test bench uses a smaller value
@@ -73,10 +80,21 @@ static void ddr_copy(uint8_t *dst, uint32_t off, uint32_t n)
     }
 }
 
-static void cmd_keygen(void)
+// 32 bytes from the entropy source; prints an error and returns -1 if a health test failed
+static int entropy32(uint8_t *out)
+{
+    trng_on();
+    int e = trng_bytes(out, 32);
+    trng_off();
+    if (e) uart_puts("ERROR: entropy source failed a health test\r\n");
+    return e;
+}
+
+static void cmd_keygen(int from_trng)
 {
     uint8_t seed[32];
-    for (int i = 0; i < 32; i++) seed[i] = uart_getc_block();
+    if (from_trng) { if (entropy32(seed)) return; }
+    else for (int i = 0; i < 32; i++) seed[i] = uart_getc_block();
     prof_expand = 0;
     uint32_t t0 = cycles();
     mldsa44_keygen(seed, pk, sk);
@@ -87,11 +105,13 @@ static void cmd_keygen(void)
     uart_puts("KEYGEN cycles "); putdec(dt); uart_puts(" (ExpandA "); putdec(prof_expand); uart_puts(")\r\n");
 }
 
-static void cmd_sign(void)
+static void cmd_sign(int hedged)
 {
-    static const uint8_t pre[2] = {0, 0}, rnd[32];       // M' = 0x00 || len(ctx) = 0 || M; deterministic
+    static const uint8_t pre[2] = {0, 0};                // M' = 0x00 || len(ctx) = 0 || M
+    uint8_t rnd[32] = {0};                               // deterministic: rnd = 0
     uint32_t len = receive_to_ddr3();
     if (!have_key) { uart_puts("ERROR: no key, send K first\r\n"); return; }
+    if (hedged && entropy32(rnd)) return;
     prof_expand = prof_hash = 0;
     uint32_t t0 = cycles();
     uint32_t att = mldsa44_sign(sk, pre, 2, (const uint8_t *)DDR3, len, rnd, sig);
@@ -152,8 +172,10 @@ int main(void)
     for (;;) {
         uart_puts("READY\r\n");
         uint8_t c = uart_getc_block();
-        if (c == 'K') cmd_keygen();
-        else if (c == 'S') cmd_sign();
+        if (c == 'K') cmd_keygen(0);
+        else if (c == 'k') cmd_keygen(1);
+        else if (c == 'S') cmd_sign(0);
+        else if (c == 's') cmd_sign(1);
         else if (c == 'T') cmd_test();
         else { uart_puts("ERROR: unknown command\r\n"); }
     }

@@ -5,7 +5,7 @@
 SIM ?= verilator
 CPU ?= pico
 TOPLEVEL_LANG = verilog
-ACCEL_SOURCES = ../keccak/keccak_round.sv ../keccak/shake.sv ../keccak/rej_sampler.sv ../ntt/tdp_ram.sv ../ntt/poly_arith.sv ../kem/kem_poly.sv ../kem/kem_sampler.sv ../kem/kem_cbd.sv accel_dma.sv mldsa_accel.sv
+ACCEL_SOURCES = ../keccak/keccak_round.sv ../keccak/shake.sv ../keccak/rej_sampler.sv ../ntt/tdp_ram.sv ../ntt/poly_arith.sv ../kem/kem_poly.sv ../kem/kem_sampler.sv ../kem/kem_cbd.sv ../trng/trng_src.sv ../trng/trng_health.sv ../trng/trng.sv accel_dma.sv mldsa_accel.sv
 ifeq ($(CPU),vex)
 VERILOG_SOURCES = third_party/vexriscv/VexRiscv.v $(ACCEL_SOURCES) soc_vex.sv
 COCOTB_TOPLEVEL = soc_vex

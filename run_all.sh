@@ -18,6 +18,8 @@ python3 kem/kem_ref.py                   # ML-KEM: Barrett check over every inpu
 make -C kem    SIM=verilator SIM_BUILD=/tmp/mlkem_poly
 make -C kem    SIM=verilator SIM_BUILD=/tmp/mlkem_smp TOP=kem_sampler
 make -C kem    SIM=verilator SIM_BUILD=/tmp/mlkem_cbd TOP=kem_cbd
+make -C trng   SIM=verilator SIM_BUILD=/tmp/trng_health
+make -C trng   SIM=verilator SIM_BUILD=/tmp/trng TOP=trng
 make -C soc/firmware
 make -C soc    SIM=verilator SIM_BUILD=/tmp/mldsa_soc
 make -C soc/fw_mldsa firmware.hex

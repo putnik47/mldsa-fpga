@@ -28,3 +28,8 @@ create_generated_clock -name clk_ddr_ref -source [get_pins u_ddr3_mmcm/CLKIN1] -
 set_clock_groups -asynchronous \
     -group [get_clocks -include_generated_clocks sys_clk_pin] \
     -group [get_clocks -include_generated_clocks clk_ddr_sys];
+
+## TRNG ring oscillators (trng/trng_src.sv): the loops are intended. Their output is asynchronous and
+## goes through a two-flop synchroniser, so no timing path into it.
+set_property ALLOW_COMBINATORIAL_LOOPS TRUE [get_nets -hierarchical -filter {NAME =~ *u_trng/u_src/g_ro*}]
+set_false_path -to [get_pins -hierarchical -filter {NAME =~ *u_trng/u_src/s1_reg/D}]

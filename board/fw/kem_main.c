@@ -8,10 +8,17 @@
 //                              "KEY <hex>".
 //   'D' + c                    Decaps with the dk from 'G', prints "KEY <hex>". A ciphertext that does
 //                              not re-encrypt to itself gives the implicit-rejection key J(z || c).
+//   'g'                        KeyGen with d || z from the on-chip entropy source (soc/trng_io.h); the
+//                              seed never leaves the chip. Prints "EK <hex>" like 'G'.
+//   'R' + u32 n                n raw bytes of the entropy source (n/4 words, before conditioning) for the
+//                              SP 800-90B assessment (host/trng_collect.ps1): collected into DDR3 first, so
+//                              the samples are consecutive, then "RAW <n> STAT <hex>" and n binary bytes.
 #include <stdint.h>
 #include "board.h"
 #include "../../soc/mldsa_regs.h"
 #include "../../soc/fw_mlkem/mlkem.h"
+#include "../../soc/shake_io.h"
+#include "../../soc/trng_io.h"
 
 #ifndef UART_DIVIDER
 #define UART_DIVIDER 868          // 100 MHz / 115200
@@ -55,6 +62,44 @@ static void cmd_keygen(void)
     cycles_line("KEYGEN", dt);
 }
 
+static void cmd_keygen_trng(void)
+{
+    prof_sample = prof_poly = 0;
+    uint32_t t0 = cycles();
+    trng_on();
+    int e = trng_bytes(seed, 64);
+    trng_off();
+    uint32_t t1 = cycles();
+    if (e) { uart_puts("ERROR: entropy source failed a health test\r\n"); return; }
+    mlkem_keygen(seed, seed + 32, ek, dk);
+    uint32_t dt = cycles() - t1;
+    for (int i = 0; i < 64; i++) seed[i] = 0;
+    have_key = 1;
+    uart_puts("EK "); puthex_bytes(ek, MLKEM_EK_LEN); uart_puts("\r\n");
+    uart_puts("SEED cycles "); putdec(t1 - t0); uart_puts(" (64 bytes from the entropy source)\r\n");
+    cycles_line("KEYGEN", dt);
+}
+
+static void cmd_raw(void)
+{
+    uint32_t n = 0;
+    for (int i = 0; i < 4; i++) n |= (uint32_t)uart_getc_block() << (8 * i);
+    if (n == 0 || n > (8u << 20) || (n & 3)) { uart_puts("ERROR: length\r\n"); return; }
+    trng_on();
+    uint32_t w, stat = 0;
+    for (uint32_t i = 0; i < n / 4; i++) {
+        if (trng_raw(&w)) { stat = REG(TRNG_STAT); w = 0; }
+        DDR3[i] = w;
+    }
+    stat |= REG(TRNG_STAT) & TRNG_FAIL;
+    trng_off();
+    uart_puts("RAW "); putdec(n); uart_puts(" STAT "); puthex_bytes((const uint8_t *)&stat, 1); uart_puts("\r\n");
+    for (uint32_t i = 0; i < n / 4; i++) {
+        w = DDR3[i];
+        for (int k = 0; k < 4; k++) uart_putc((char)(w >> (8 * k)));
+    }
+}
+
 static void cmd_encaps(void)
 {
     get_bytes(ek, MLKEM_EK_LEN);
@@ -93,6 +138,8 @@ int main(void)
         if (cmd == 'G') cmd_keygen();
         else if (cmd == 'E') cmd_encaps();
         else if (cmd == 'D') cmd_decaps();
+        else if (cmd == 'g') cmd_keygen_trng();
+        else if (cmd == 'R') cmd_raw();
         else uart_puts("ERROR: unknown command\r\n");
         GPIO = 1;
     }

@@ -17,6 +17,10 @@
 //   0x20_0000  sampler CTRL W: bit0 start   R: bit0 busy
 //              RejNTTPoly: takes the SHAKE output (start SHAKE128 and absorb the seed first) and writes
 //              256 coefficients to poly RAM B; poly must be idle and the CPU must not use the window
+//   0x20_0010  TRNG CTRL   W: bit0 enable the entropy source, bit1 clear the health-test failures
+//   0x20_0014  TRNG STAT   R: bit0 a word of 32 raw samples is ready, bit1 repetition count failure,
+//                          bit2 adaptive proportion failure (SP 800-90B 4.4; trng/trng.sv)
+//   0x20_0018  TRNG DATA   R: the 32 raw samples; reading takes the word
 //   0x30_0000  kem poly CTRL W: bit8 start, bits1:0 op (0 NTT, 1 INTT, 2 BaseCaseMultiply)
 //                            R: bit0 busy, bit1 done (sticky)
 //   0x30_0004  kem poly SEL  0 = RAM A, 1 = RAM B for the coefficient window
@@ -160,6 +164,14 @@ module mldsa_accel #(
         .in_valid(s_out_valid), .in_data(s_out_data), .in_ready(kc_in_ready),
         .we(kc_we), .addr(kc_addr), .wdata(kc_wdata));
 
+    // ---------------- TRNG ----------------
+    logic        t_en, t_clear, t_take, t_ready, t_rct, t_apt;
+    logic [31:0] t_data;
+
+    trng u_trng (
+        .clk, .rst, .en(t_en), .clear(t_clear), .take(t_take),
+        .ready(t_ready), .data(t_data), .rct_fail(t_rct), .apt_fail(t_apt));
+
     // ---------------- registers ----------------
     always_ff @(posedge clk) begin
         ready       <= 1'b0;
@@ -172,12 +184,14 @@ module mldsa_accel #(
         ks_start    <= 1'b0;
         d_start     <= 1'b0;
         kc_start    <= 1'b0;
+        t_clear     <= 1'b0;
+        t_take      <= 1'b0;
         if (p_done) p_done_sticky <= 1'b1;
         if (k_done) k_done_sticky <= 1'b1;
 
         if (rst) begin
             coef_wait <= 1'b0; p_done_sticky <= 1'b0; p_sel <= 1'b0; p_op <= '0; s_mode <= '0;
-            k_done_sticky <= 1'b0; k_sel <= 1'b0; k_op <= '0;
+            k_done_sticky <= 1'b0; k_sel <= 1'b0; k_op <= '0; t_en <= 1'b0;
         end else if (req) begin
             case (blk)
                 2'd0: begin
@@ -223,8 +237,18 @@ module mldsa_accel #(
                     ready <= 1'b1;
                 end
                 2'd2: begin
-                    if (is_write) r_start <= wdata[0];
-                    rdata <= {31'b0, r_busy | r_start};       // busy from the start write on
+                    case (addr[4:2])
+                        3'd4: begin
+                            if (is_write) begin t_en <= wdata[0]; t_clear <= wdata[1]; end
+                            rdata <= {31'b0, t_en};
+                        end
+                        3'd5: rdata <= {29'b0, t_apt, t_rct, t_ready};
+                        3'd6: begin rdata <= t_data; t_take <= !is_write; end
+                        default: begin
+                            if (is_write) r_start <= wdata[0];
+                            rdata <= {31'b0, r_busy | r_start};   // busy from the start write on
+                        end
+                    endcase
                     ready <= 1'b1;
                 end
                 default: begin                               // 3: kem_poly, kem_sampler

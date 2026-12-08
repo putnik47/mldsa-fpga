@@ -8,6 +8,8 @@
 #include <stdint.h>
 #include "../mldsa_regs.h"
 #include "mlkem.h"
+#include "../shake_io.h"
+#include "../trng_io.h"
 #if MLKEM_K == 2
 #include "vectors_k2.h"
 #elif MLKEM_K == 3
@@ -102,6 +104,21 @@ int main(void)
         puts_("round trip: decapsulated key "); puts_(ok1 ? "equals" : "DIFFERS FROM");
         puts_(" the encapsulated one, changed ciphertext gives "); puts_(ok2 ? "J(z || c)" : "A WRONG KEY");
         puts_(pass ? " (expected)\n" : " (WRONG)\n");
+    }
+    {   // on-chip entropy: the simulation model of the source is $urandom, so this checks the path only
+        static uint8_t s1[64], s2[64];
+        trng_on();
+        uint32_t t0 = cycles();
+        int e = trng_bytes(s1, 64);
+        uint32_t dt = cycles() - t0;
+        e |= trng_bytes(s2, 64);
+        trng_off();
+        int diff = 0, zero = 1;
+        for (int i = 0; i < 64; i++) { diff |= s1[i] ^ s2[i]; zero &= s1[i] == 0; }
+        int pass = !e && diff && !zero;
+        fails += !pass;
+        puts_(pass ? "trng: two 64-byte seeds, health tests passed, they differ" : "trng: WRONG");
+        puts_(", cycles per seed "); putdec(dt); puts_("\n");
     }
     puts_(fails ? "RESULT: FAIL\n" : "RESULT: PASS\n");
     return fails;

@@ -27,6 +27,9 @@ add_files -norecurse {
     ../kem/kem_poly.sv
     ../kem/kem_sampler.sv
     ../kem/kem_cbd.sv
+    ../trng/trng_src.sv
+    ../trng/trng_health.sv
+    ../trng/trng.sv
     ../soc/accel_dma.sv
     ../soc/mldsa_accel.sv
     ./rtl/board_core.v

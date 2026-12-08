@@ -90,7 +90,7 @@ static uint8_t sh_byte(void)
     return sh_out[sh_out_pos++];
 }
 
-static void sh_read(uint8_t *o, uint32_t n)
+__attribute__((unused)) static void sh_read(uint8_t *o, uint32_t n)
 {
     while (n && sh_out_pos != 8) { *o++ = sh_byte(); n--; }
     for (; n >= 8; n -= 8, o += 8) {                        // whole output words straight to memory
