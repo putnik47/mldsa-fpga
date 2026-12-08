@@ -36,7 +36,7 @@ static int same32(const uint8_t *a, const uint8_t *b)
 static void prof(uint32_t dt)
 {
     puts_(", cycles "); putdec(dt);
-    puts_(" (SampleNTT "); putdec(prof_sample); puts_(", poly unit "); putdec(prof_poly); puts_(")\n");
+    puts_(" (samplers incl. their hashing "); putdec(prof_sample); puts_(", poly unit "); putdec(prof_poly); puts_(")\n");
     prof_sample = prof_poly = 0;
 }
 

@@ -1,7 +1,8 @@
 // ML-KEM (FIPS 203) KeyGen_internal, Encaps_internal and Decaps_internal (Algorithms 16, 17, 18) on
-// PicoRV32 or VexRiscv with the SHAKE / SHA3, kem_poly and kem_sampler accelerators and their DMA. The accelerators do all hashing
-// (G, H, J, PRF, XOF), SampleNTT and every NTT, inverse NTT and BaseCaseMultiply; the CPU does the CBD
-// sampling, compression, encoding and the additions.
+// PicoRV32 or VexRiscv with the accelerators: SHAKE / SHA3 does all hashing (G, H, J, PRF, XOF), kem_sampler
+// SampleNTT, kem_cbd SamplePolyCBD, kem_poly every NTT, inverse NTT and BaseCaseMultiply, and the DMA moves
+// polynomials between memory and kem_poly and adds products and noise into memory. The CPU does the
+// compression, the encoding and the message term.
 // Matrix-vector products run column by column: the vector polynomial of column j is loaded into kem_poly
 // RAM B once, and each matrix entry is sampled straight into RAM A and multiplied there.
 #include <stdint.h>
@@ -163,35 +164,16 @@ static void sample_ntt(const uint8_t *rho, int a, int b)
     prof_sample += cycles() - t0;
 }
 
-// SamplePolyCBD_eta(PRF_eta(s, b)) (Algorithm 8, section 4.1)
-// Bit-sliced: coefficient i takes 2 eta bits, x = sum of the low eta bits, y = sum of the high eta bits.
-// Adding the shifted word masked to every eta-th bit sums each eta-bit field in place, so a 32-bit word
-// gives 8 coefficients (eta = 2) and 24 bits give 4 (eta = 3).
-static inline uint16_t cbd_coef(uint32_t x, uint32_t y)
+// SamplePolyCBD_eta(PRF_eta(s, b)) (Algorithm 8, section 4.1) straight into kem_poly RAM A: the CPU only
+// starts SHAKE256 on s || b, kem_cbd.sv takes the output stream and writes the 256 coefficients
+static void cbd_to_poly(int eta, const uint8_t *s, int b)
 {
-    int32_t v = (int32_t)x - (int32_t)y;                   // -eta .. eta
-    return (uint16_t)(v + (int32_t)(Q & (uint32_t)(v >> 31)));
-}
-static void sample_cbd(int eta, const uint8_t *s, int b, uint16_t *f)
-{
-    uint32_t buf[(64 * 3 + 4) / 4];                       // word-aligned for the fast paths
-    uint8_t *bytes = (uint8_t *)buf;
+    uint32_t t0 = cycles();
     uint8_t bb = (uint8_t)b;
-    hash2(SHAKE256, s, 32, &bb, 1, bytes, 64 * eta);
-    if (eta == 2) {
-        for (int w = 0; w < 32; w++, f += 8) {
-            uint32_t v = buf[w];
-            uint32_t t = (v & 0x55555555u) + ((v >> 1) & 0x55555555u);   // 2-bit fields: x, y, x, y ...
-            for (int j = 0; j < 8; j++, t >>= 4) f[j] = cbd_coef(t & 3, (t >> 2) & 3);
-        }
-    } else {                                               // eta = 3
-        for (int w = 0; w < 64; w++, f += 4) {
-            const uint8_t *p = bytes + 3 * w;
-            uint32_t v = p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16;
-            uint32_t t = (v & 0x249249u) + ((v >> 1) & 0x249249u) + ((v >> 2) & 0x249249u);
-            for (int j = 0; j < 4; j++, t >>= 6) f[j] = cbd_coef(t & 7, (t >> 3) & 7);
-        }
-    }
+    hash2(SHAKE256, s, 32, &bb, 1, 0, 0);
+    REG(KCBD_CTRL) = 1 | (eta == 3 ? 2u : 0u);
+    while (REG(KCBD_CTRL) & 1) ;
+    prof_sample += cycles() - t0;
 }
 
 // ---------------- conversion and compression (section 4.2.1) ----------------
@@ -252,15 +234,6 @@ static inline __attribute__((always_inline)) void byte_decode(int d, const uint8
 }
 
 // ---------------- polynomial unit helpers ----------------
-static void ntt_poly(uint16_t *p)                       // p = NTT(p)
-{
-    uint32_t t0 = cycles();
-    kp_write(RAM_A, p);
-    kp_run(OP_NTT);
-    kp_read(p);
-    prof_poly += cycles() - t0;
-}
-
 static void intt_poly(uint16_t *p)                      // p = NTT^-1(p)
 {
     uint32_t t0 = cycles();
@@ -268,6 +241,29 @@ static void intt_poly(uint16_t *p)                      // p = NTT^-1(p)
     kp_run(OP_INTT);
     kp_read(p);
     prof_poly += cycles() - t0;
+}
+
+// p = NTT(CBD_eta(PRF_eta(s, b))): a secret or noise vector polynomial, sampled and transformed in kem_poly
+static void cbd_ntt(int eta, const uint8_t *s, int b, uint16_t *p)
+{
+    cbd_to_poly(eta, s, b);
+    uint32_t t0 = cycles();
+    kp_run(OP_NTT);
+    dma_run(p, DMA_POLY2MEM);                          // read by the DMA (or after an invalidate) only
+    prof_poly += cycles() - t0;
+}
+
+// p = NTT^-1(p) + CBD_eta(PRF_eta(s, b)): the noise is sampled into RAM A and added in memory by the DMA
+static void intt_add_noise(uint16_t *p, int eta, const uint8_t *s, int b)
+{
+    uint32_t t0 = cycles();
+    kp_write(RAM_A, p);
+    kp_run(OP_INTT);
+    dma_run(p, DMA_POLY2MEM);
+    prof_poly += cycles() - t0;
+    cbd_to_poly(eta, s, b);
+    dma_run(p, DMA_POLYADD);
+    dcache_invalidate();                               // the CPU compresses p next
 }
 
 // acc += RAM A x RAM B, both already loaded
@@ -289,8 +285,8 @@ static void pke_keygen(const uint8_t *d, uint8_t *ek, uint8_t *dk_pke)    // Alg
     in[32] = K;
     hash2(SHA3_512, in, 33, 0, 0, g, 64);                // (rho, sigma) = G(d || k)
     const uint8_t *rho = g, *sigma = g + 32;
-    for (int i = 0; i < K; i++) { sample_cbd(ETA1, sigma, i, s_hat[i]); ntt_poly(s_hat[i]); }
-    for (int i = 0; i < K; i++) { sample_cbd(ETA1, sigma, K + i, t_hat[i]); ntt_poly(t_hat[i]); }   // t_hat = e_hat + ...
+    for (int i = 0; i < K; i++) cbd_ntt(ETA1, sigma, i, s_hat[i]);
+    for (int i = 0; i < K; i++) cbd_ntt(ETA1, sigma, K + i, t_hat[i]);      // t_hat = e_hat + ...
     for (int j = 0; j < K; j++) {
         kp_write(RAM_B, s_hat[j]);
         for (int i = 0; i < K; i++) {
@@ -298,7 +294,7 @@ static void pke_keygen(const uint8_t *d, uint8_t *ek, uint8_t *dk_pke)    // Alg
             bcm_acc(t_hat[i]);
         }
     }
-    dcache_invalidate();                               // t_hat was accumulated by the DMA
+    dcache_invalidate();                               // s_hat and t_hat were written by the DMA
     for (int i = 0; i < K; i++) {
         byte_encode(12, t_hat[i], ek + 384 * i);
         byte_encode(12, s_hat[i], dk_pke + 384 * i);
@@ -310,7 +306,7 @@ static void pke_encrypt(const uint8_t *ek, const uint8_t *m, const uint8_t *r, u
 {
     const uint8_t *rho = ek + 384 * K;
     for (int i = 0; i < K; i++) byte_decode(12, ek + 384 * i, t_hat[i]);
-    for (int i = 0; i < K; i++) { sample_cbd(ETA1, r, i, y_hat[i]); ntt_poly(y_hat[i]); }
+    for (int i = 0; i < K; i++) cbd_ntt(ETA1, r, i, y_hat[i]);
     memset(u_acc, 0, sizeof u_acc);
     memset(v_acc, 0, sizeof v_acc);
     for (int j = 0; j < K; j++) {
@@ -325,16 +321,14 @@ static void pke_encrypt(const uint8_t *ek, const uint8_t *m, const uint8_t *r, u
         bcm_acc(v_acc);
     }
     for (int i = 0; i < K; i++) {                          // u = NTT^-1(...) + e1, compressed
-        intt_poly(u_acc[i]);
-        sample_cbd(ETA2, r, K + i, tmp);
-        for (int n = 0; n < N; n++) tmp[n] = compress(DU, addq(u_acc[i][n], tmp[n]));
+        intt_add_noise(u_acc[i], ETA2, r, K + i);
+        for (int n = 0; n < N; n++) tmp[n] = compress(DU, u_acc[i][n]);
         byte_encode(DU, tmp, c + 32 * DU * i);
     }
-    intt_poly(v_acc);                                      // v = NTT^-1(...) + e2 + mu, compressed
-    sample_cbd(ETA2, r, 2 * K, tmp);
+    intt_add_noise(v_acc, ETA2, r, 2 * K);                // v = NTT^-1(...) + e2 + mu, compressed
     for (int n = 0; n < N; n++) {
         uint32_t mu = (m[n >> 3] >> (n & 7)) & 1 ? (Q + 1) / 2 : 0;    // Decompress_1(ByteDecode_1(m))
-        tmp[n] = compress(DV, addq(addq(v_acc[n], tmp[n]), mu));
+        tmp[n] = compress(DV, addq(v_acc[n], mu));
     }
     byte_encode(DV, tmp, c + 32 * DU * K);
 }

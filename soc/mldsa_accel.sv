@@ -23,6 +23,9 @@
 //   0x30_0008  kem sampler CTRL W: bit0 start   R: bit0 busy
 //              SampleNTT: takes the SHAKE output (start SHAKE128 and absorb rho || j || i first) and writes
 //              256 coefficients to kem poly RAM A; kem poly must be idle and the CPU must not use the window
+//   0x30_0014  kem CBD CTRL W: bit0 start, bit1 eta = 3 (0: eta = 2)   R: bit0 busy
+//              SamplePolyCBD: takes the SHAKE output (start SHAKE256 and absorb s || b first) and writes
+//              256 coefficients to kem poly RAM A (kem_cbd.sv); same rules as the kem sampler
 //   0x30_000C  DMA ADDR     byte address in RAM (word-aligned)
 //   0x30_0010  DMA CTRL     W: start; bits1:0 op (0 MEM2SHAKE, 1 MEM2POLY, 2 POLY2MEM, 3 POLYADD),
 //                           bit2 RAM (MEM2POLY: 0 = A, 1 = B), bit3 last (MEM2SHAKE), bits27:16 length
@@ -73,6 +76,7 @@ module mldsa_accel #(
         .ext_rdata(p_rdata));
 
     logic        ks_in_ready;                        // kem_sampler takes SHAKE output (declared below)
+    logic        kc_in_ready;                        // kem_cbd takes SHAKE output (declared below)
 
     // DMA engine (accel_dma.sv): drives the SHAKE input and the kem_poly port while it runs
     logic        d_start, d_busy, d_sh_valid, d_sh_last, d_kp_own, d_kp_sel, d_kp_we;
@@ -96,7 +100,7 @@ module mldsa_accel #(
         .in_valid(d_busy ? d_sh_valid : s_in_valid), .in_data(d_busy ? d_sh_data : s_in_data),
         .in_bytes(d_busy ? d_sh_bytes : s_in_bytes), .in_last(d_busy ? d_sh_last : s_in_last),
         .in_ready(s_in_ready), .out_valid(s_out_valid), .out_data(s_out_data),
-        .out_ready(s_out_ready | r_in_ready | ks_in_ready));
+        .out_ready(s_out_ready | r_in_ready | ks_in_ready | kc_in_ready));
 
     // ---------------- rej_sampler ----------------
     rej_sampler u_smp (
@@ -114,13 +118,21 @@ module mldsa_accel #(
     logic        ks_start, ks_busy, ks_we;
     logic [7:0]  ks_addr;
     logic [11:0] ks_wdata;
+    // the CBD sampler owns it too while it runs
+    logic        kc_start, kc_eta3, kc_busy, kc_we;
+    logic [7:0]  kc_addr;
+    logic [11:0] kc_wdata;
+    wire         smp_busy  = ks_busy | kc_busy;
+    wire         smp_we    = ks_busy ? ks_we    : kc_we;
+    wire  [7:0]  smp_addr  = ks_busy ? ks_addr  : kc_addr;
+    wire  [11:0] smp_wdata = ks_busy ? ks_wdata : kc_wdata;
 
     kem_poly #(.ZETA_FILE(KEM_ZETA_FILE)) u_kpoly (
         .clk, .rst, .start(k_start), .op(k_op), .busy(k_busy), .done(k_done),
-        .ext_sel(ks_busy ? 1'b0 : d_kp_own ? d_kp_sel : k_sel),
-        .ext_we(ks_busy ? ks_we : d_kp_own ? d_kp_we : k_we),
-        .ext_addr(ks_busy ? ks_addr : d_kp_own ? d_kp_addr : addr[9:2]),
-        .ext_wdata(ks_busy ? ks_wdata : d_kp_own ? d_kp_wdata : wdata[11:0]),
+        .ext_sel(smp_busy ? 1'b0 : d_kp_own ? d_kp_sel : k_sel),
+        .ext_we(smp_busy ? smp_we : d_kp_own ? d_kp_we : k_we),
+        .ext_addr(smp_busy ? smp_addr : d_kp_own ? d_kp_addr : addr[9:2]),
+        .ext_wdata(smp_busy ? smp_wdata : d_kp_own ? d_kp_wdata : wdata[11:0]),
         .ext_rdata(k_rdata));
 
     accel_dma u_dma (
@@ -138,6 +150,11 @@ module mldsa_accel #(
         .in_valid(s_out_valid), .in_data(s_out_data), .in_ready(ks_in_ready),
         .we(ks_we), .addr(ks_addr), .wdata(ks_wdata));
 
+    kem_cbd u_kcbd (
+        .clk, .rst, .start(kc_start), .eta3(kc_eta3), .busy(kc_busy), .done(),
+        .in_valid(s_out_valid), .in_data(s_out_data), .in_ready(kc_in_ready),
+        .we(kc_we), .addr(kc_addr), .wdata(kc_wdata));
+
     // ---------------- registers ----------------
     always_ff @(posedge clk) begin
         ready       <= 1'b0;
@@ -149,6 +166,7 @@ module mldsa_accel #(
         k_start     <= 1'b0;
         ks_start    <= 1'b0;
         d_start     <= 1'b0;
+        kc_start    <= 1'b0;
         if (p_done) p_done_sticky <= 1'b1;
         if (k_done) k_done_sticky <= 1'b1;
 
@@ -224,6 +242,7 @@ module mldsa_accel #(
                                 3'd1: k_sel <= wdata[0];
                                 3'd2: ks_start <= wdata[0];
                                 3'd3: d_addr <= wdata;
+                                3'd5: begin kc_start <= wdata[0]; kc_eta3 <= wdata[1]; end
                                 3'd4: begin
                                           d_op <= wdata[1:0]; d_ram <= wdata[2]; d_last <= wdata[3];
                                           d_len <= wdata[27:16]; d_start <= 1'b1;
@@ -236,6 +255,7 @@ module mldsa_accel #(
                             3'd1:    rdata <= {31'b0, k_sel};
                             3'd2:    rdata <= {31'b0, ks_busy | ks_start};
                             3'd4:    rdata <= {31'b0, d_busy | d_start};   // busy from the start write on
+                            3'd5:    rdata <= {31'b0, kc_busy | kc_start};
                             default: rdata <= '0;
                         endcase
                         ready <= 1'b1;

@@ -33,6 +33,7 @@
 #define KPOLY_SEL    (MLDSA_BASE + 0x300004u)
 #define KSMP_CTRL    (MLDSA_BASE + 0x300008u)
 #define KPOLY_COEF   ((volatile uint32_t *)(MLDSA_BASE + 0x301000u))
+#define KCBD_CTRL    (MLDSA_BASE + 0x300014u)
 #define DMA_ADDR     (MLDSA_BASE + 0x30000Cu)
 #define DMA_CTRL     (MLDSA_BASE + 0x300010u)
 enum { DMA_MEM2SHAKE = 0, DMA_MEM2POLY = 1, DMA_POLY2MEM = 2, DMA_POLYADD = 3 };

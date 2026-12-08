@@ -38,7 +38,7 @@ static void get_bytes(uint8_t *p, uint32_t n) { while (n--) *p++ = uart_getc_blo
 static void cycles_line(const char *what, uint32_t dt)
 {
     uart_puts(what); uart_puts(" cycles "); putdec(dt);
-    uart_puts(" = "); putdec(dt / 100); uart_puts(" us (SampleNTT "); putdec(prof_sample);
+    uart_puts(" = "); putdec(dt / 100); uart_puts(" us (samplers "); putdec(prof_sample);
     uart_puts(", poly unit "); putdec(prof_poly); uart_puts(")\r\n");
 }
 
