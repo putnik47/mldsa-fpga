@@ -48,6 +48,11 @@ set_property file_type "Memory Initialization Files" [get_files zetas.mem]
 set_property file_type "Memory Initialization Files" [get_files kem_zetas.mem]
 
 add_files -fileset constrs_1 -norecurse ./constraints/arty_a7_35t.xdc
+# fixed placement and routing of the TRNG ring oscillators (constraints/gen_trng_xdc.py)
+add_files -fileset constrs_1 -norecurse ./constraints/trng_placement.xdc
+# routing of the rings, captured from a routed build (constraints/capture_trng_routes.tcl)
+add_files -fileset constrs_1 -norecurse ./constraints/trng_routes.xdc
+set_property USED_IN_SYNTHESIS false [get_files trng_routes.xdc]
 add_files -fileset constrs_1 -norecurse "$ip_root/user_design/constraints/mig_7series_0.xdc"
 
 update_compile_order -fileset sources_1

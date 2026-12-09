@@ -18,8 +18,9 @@ Status:
 - **On-chip entropy source** with the SP 800-90B health tests in hardware and SHA3-256 conditioning: the
   board makes ML-KEM and ML-DSA key pairs from seeds that never leave the chip, and signs with hedged
   ML-DSA (fresh randomness per signature, the FIPS 204 default). Assessed with the NIST SP 800-90B tool
-  on 1 000 000 raw samples from the board: 0.52 to 0.81 bits of min-entropy per sample depending on the
-  build. The first design failed on the board, and its health tests caught it
+  on 1 000 000 raw samples from the board: 0.75 to 0.79 bits of min-entropy per sample (four collections).
+  The rings have a fixed placement and routing, the same in every build (placed freely they assessed
+  between 0.52 and 0.85). The first design failed on the board, and its health tests caught it
   ([trng/README.md](trng/README.md)).
 - **AES-256 core and GHASH**: AES-256-GCM and a CTR_DRBG (SP 800-90A) seeded by the entropy source, from
   which the board takes every secret. Checked against 15 750 NIST CAVP AES-256-GCM cases and the NIST ACVP
@@ -129,7 +130,7 @@ Every block is checked against an independent reference:
 | Arty A7-35T board + OpenSSL 3.5.7 | ML-DSA: KeyGen and Sign of `board/host/demo/document.txt` on the board, checked with the Python model and OpenSSL (`board/host/check_signature.sh`) | same key and signature as OpenSSL |
 | Arty A7-35T board + OpenSSL 3.5.7 | ML-KEM-768 (`board/host/kem_demo.ps1`), 3 keys: same key from the same seed, OpenSSL encap / board decap, board encap / OpenSSL decap, modified ciphertext; log in `board/host/kem_board_log.txt` | 12/12 checks |
 | Arty A7-35T board + OpenSSL 3.5.7 | Secure channel (`board/host/channel_demo.ps1`): ML-KEM-768 key agreement, AES-256-GCM messages both ways, a flipped bit and a wrong direction label rejected | 7/7 checks |
-| Arty A7-35T board | Entropy source (`board/host/trng_board.ps1`): 1 000 000 raw samples without a health-test failure, keys from the DRBG work with OpenSSL; 65 collections in a row on a warm board | PASS |
+| Arty A7-35T board | Entropy source (`board/host/trng_board.ps1`): 1 000 000 raw samples without a health-test failure, keys from the DRBG work with OpenSSL; 58 collections in a row on a board that had been running for tens of minutes, at room temperature | PASS |
 
 Accelerator cycle counts, from start to done (the unit tests check them exactly):
 
@@ -575,25 +576,27 @@ Arty A7-35T board SoC, full implementation with the MIG IP and the board constra
 
 | Design | LUT | FF | BRAM | DSP | Worst slack |
 |---|---|---|---|---|---|
-| Whole board | 14 770 (71 %) | 9 808 | 26.5 (53 %) | 8 | 0.27 ns |
-| of which VexRiscv | 1 917 | 1 278 | 5 | 4 | |
-| of which accelerators (ML-DSA, ML-KEM, DMA, TRNG, AES) | 8 205 | 4 041 | 5.5 | 4 | |
-| of which SHAKE (shared) | 3 682 | 1 619 | 0 | 0 | |
-| of which ML-DSA polynomial unit (poly_arith, pipelined, with the accumulator) | 777 | 216 | 3.5 | 2 | |
-| of which ML-KEM only (kem_poly, kem_sampler, kem_cbd) | 1 025 | 266 | 2 | 2 | |
-| of which ML-KEM polynomial unit (kem_poly, pipelined) | 605 | 96 | 2 | 2 | |
-| of which DMA (accel_dma, ML-KEM and ML-DSA modes) | 550 | 179 | 0 | 0 | |
-| of which entropy source with health tests (trng) | 139 | 79 | 0 | 0 | |
-| of which AES-256 core (aes_core) | 1 217 | 397 | 0 | 0 | |
+| Whole board | 14 811 (71 %) | 9 833 | 26.5 (53 %) | 8 | 0.54 ns |
+| of which VexRiscv | 1 915 | 1 278 | 5 | 4 | |
+| of which accelerators (ML-DSA, ML-KEM, DMA, TRNG, AES) | 8 243 | 4 065 | 5.5 | 4 | |
+| of which SHAKE (shared) | 3 681 | 1 619 | 0 | 0 | |
+| of which ML-DSA polynomial unit (poly_arith, pipelined, with the accumulator) | 775 | 216 | 3.5 | 2 | |
+| of which ML-KEM only (kem_poly, kem_sampler, kem_cbd) | 1 024 | 290 | 2 | 2 | |
+| of which ML-KEM polynomial unit (kem_poly, pipelined) | 604 | 120 | 2 | 2 | |
+| of which DMA (accel_dma, ML-KEM and ML-DSA modes) | 551 | 179 | 0 | 0 | |
+| of which entropy source with health tests (trng, fixed placement) | 174 | 79 | 0 | 0 | |
+| of which AES-256 core (aes_core) | 1 219 | 397 | 0 | 0 | |
 | of which GHASH (ghash) | 636 | 518 | 0 | 0 | |
-| of which MIG DDR3 controller | 4 314 | 3 550 | 0 | 0 | |
-| Whole board minus the MIG (CPU, 64 KB BRAM, accelerators, DMA, TRNG, AES, UART, DDR3 bridge) | 10 456 | 6 258 | 26.5 | 8 | |
+| of which MIG DDR3 controller | 4 313 | 3 550 | 0 | 0 | |
+| Whole board minus the MIG (CPU, 64 KB BRAM, accelerators, DMA, TRNG, AES, UART, DDR3 bridge) | 10 498 | 6 283 | 26.5 | 8 | |
 
 The pipelined polynomial units cost 141 LUTs and 1.5 BRAM tiles (the scratch RAMs) on the whole board
 compared with the build before them (14 546 LUTs, 9 805 FFs, 24.5 BRAM, 9 DSP), and the worst slack
 went from 0.39 to 0.55 ns. The accumulator added 70 LUTs and half a BRAM tile (14 770 LUTs). The worst
-slack of that build, 0.27 ns, is in the Barrett reduction of `kem_poly`, which did not change: its slack
-moves with the placement from build to build.
+slack of that build, 0.27 ns, was in the Barrett reduction of `kem_poly`, which did not change: its slack
+moves with the placement from build to build (0.38 to 0.64 ns in the builds since). The fixed placement of
+the ring oscillators added 41 LUTs: the logic next to the rings now sits in its own Pblock and is no
+longer merged with the logic around it (the trng row grew from 139 to 174 LUTs).
 
 Adding ML-KEM to an ML-DSA design costs about 1 000 LUTs (plus the DMA), because the SHAKE core, the largest block, is shared.
 The board numbers vary by several hundred LUTs between builds, mostly in SHAKE, whose code did not change:
