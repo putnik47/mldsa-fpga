@@ -5,7 +5,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, FallingEdge, ClockCycles
 from mldsa_ref import Q, N, ntt, intt, negacyclic_mul
 
-OP_NTT, OP_INTT, OP_PWM = 0, 1, 2
+OP_NTT, OP_INTT, OP_PWM, OP_MAC = 0, 1, 2, 3
 RAM_A, RAM_B = 0, 1
 # pipelined: one butterfly or element per cycle, 5 cycles to drain the pipeline after each pass
 NTT_CYCLES, INTT_CYCLES, PWM_CYCLES = 8 * 133 + 1, 8 * 133 + 261 + 1, 261 + 1
@@ -13,7 +13,7 @@ NTT_CYCLES, INTT_CYCLES, PWM_CYCLES = 8 * 133 + 1, 8 * 133 + 261 + 1, 261 + 1
 
 async def setup(dut):
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
-    for s in ("start", "op", "ext_sel", "ext_we", "ext_addr", "ext_wdata"):
+    for s in ("start", "op", "mac_first", "mac_last", "ext_sel", "ext_we", "ext_addr", "ext_wdata"):
         getattr(dut, s).value = 0
     dut.rst.value = 1
     await ClockCycles(dut.clk, 3)
@@ -42,8 +42,10 @@ async def dump(dut, ram=RAM_A):
     return out
 
 
-async def run(dut, op):
+async def run(dut, op, first=0, last=0):
     dut.op.value = op
+    dut.mac_first.value = first
+    dut.mac_last.value = last
     dut.start.value = 1
     await RisingEdge(dut.clk)
     dut.start.value = 0
@@ -133,3 +135,46 @@ async def test_poly_mul(dut):
             total += await run(dut, op)
         check(f"poly mul {idx}", await dump(dut), negacyclic_mul(a, b))
     dut._log.info("polynomial multiplication OK, NTT+PWM+INTT = %d cycles", total)
+
+
+@cocotb.test()
+async def test_mac(dut):
+    """MAC: sum of products in the accumulator RAM D, the last one into RAM A; first clears the sum"""
+    await setup(dut)
+    rng = random.Random(15)
+    for idx in range(4):
+        n = 1 + idx                                      # 1 to 4 products per sum
+        a = [[rng.randrange(Q) for _ in range(N)] for _ in range(n)]
+        b = [[rng.randrange(Q) for _ in range(N)] for _ in range(n)]
+        if idx == 3:
+            a, b = [[Q - 1] * N] * n, [[Q - 1] * N] * n   # largest products and sums
+        for j in range(n):
+            await load(dut, RAM_A, a[j])
+            await load(dut, RAM_B, b[j])
+            cyc = await run(dut, OP_MAC, first=int(j == 0), last=int(j == n - 1))
+            assert cyc == PWM_CYCLES, f"MAC took {cyc} cycles, expected {PWM_CYCLES}"
+            check(f"MAC {idx}: RAM B after product {j}", await dump(dut, RAM_B), b[j])
+        exp = [sum(a[j][i] * b[j][i] for j in range(n)) % Q for i in range(N)]
+        check(f"MAC sum {idx} ({n} products)", await dump(dut), exp)
+    dut._log.info("MAC OK, %d cycles per product", cyc)
+
+
+@cocotb.test()
+async def test_mac_row(dut):
+    """One row of a matrix product: INTT(sum_j a_j * NTT(v_j)) in the unit vs the schoolbook product"""
+    await setup(dut)
+    rng = random.Random(16)
+    a = [[rng.randrange(Q) for _ in range(N)] for _ in range(4)]
+    v = [[rng.randrange(Q) for _ in range(N)] for _ in range(4)]
+    a_hat = [ntt(x) for x in a]
+    v_hat = [ntt(x) for x in v]
+    for j in range(4):
+        await load(dut, RAM_B, a_hat[j])
+        await load(dut, RAM_A, v_hat[j])
+        await run(dut, OP_MAC, first=int(j == 0), last=int(j == 3))
+    await run(dut, OP_INTT)
+    exp = [0] * N
+    for j in range(4):
+        exp = [(x + y) % Q for x, y in zip(exp, negacyclic_mul(a[j], v[j]))]
+    check("row of A * v", await dump(dut), exp)
+    dut._log.info("row of a matrix product OK: 4 MAC + INTT")

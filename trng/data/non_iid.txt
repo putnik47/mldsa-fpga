@@ -1,34 +1,34 @@
-Opening file: 'data/samples.bin' (SHA-256 hash 67bc3cd089b4c2cc137c146a973c860dceb96f81d0a6eff09162227db23295c4)
+Opening file: 'data/samples.bin' (SHA-256 hash 3771fde1a6377672dd498a6fe7d7bae4b8a5b797ae31c9ed0cc8408d48190de6)
 Loaded 1000000 samples of 2 distinct 1-bit-wide symbols
 
 Running non-IID tests...
 
 Running Most Common Value Estimate...
-Literal MCV Estimate: mode = 513849, p-hat = 0.513849, p_u = 0.51513642117002767
-	Most Common Value Estimate = 0.956974 / 1 bit(s)
+Literal MCV Estimate: mode = 515059, p-hat = 0.51505900000000004, p_u = 0.51634633103313732
+	Most Common Value Estimate = 0.953589 / 1 bit(s)
 
 Running Entropic Statistic Estimates (bit strings only)...
-Literal Collision Estimate: X-bar = 2.4885093082690677, sigma-hat = 0.49986856852961464, p = 0.58222482680862364
-	Collision Test Estimate = 0.780352 / 1 bit(s)
-Literal Markov Estimate: P_0 = 0.486151, P_1 = 0.513849, P_0,0 = 0.50202200966779797, P_0,1 = 0.49797799033220203, P_1,0 = 0.47113646226809819, P_1,1 = 0.52886353773190176, p_max = 3.7624955331882166e-36
-	Markov Test Estimate = 0.919357 / 1 bit(s)
-Literal Compression Estimate: X-bar = 5.2133936885211449, sigma-hat = 1.013267545039503, p = 0.03356689557664827
-	Compression Test Estimate = 0.816136 / 1 bit(s)
+Literal Collision Estimate: X-bar = 2.5022307409362856, sigma-hat = 0.49999564932337126, p = 0.5
+	Collision Test Estimate = 1.000000 / 1 bit(s)
+Literal Markov Estimate: P_0 = 0.48494100000000001, P_1 = 0.51505899999999993, P_0,0 = 0.48184418310681093, P_0,1 = 0.51815581689318901, P_1,0 = 0.4878557366354857, P_1,1 = 0.51214426336451435, p_max = 6.3779434213374623e-38
+	Markov Test Estimate = 0.965314 / 1 bit(s)
+Literal Compression Estimate: X-bar = 5.2179272432725297, sigma-hat = 1.0140226416783413, p = 0.028835555290666059
+	Compression Test Estimate = 0.852668 / 1 bit(s)
 
 Running Tuple Estimates...
-Literal t-Tuple Estimate: t = 16, p-hat_max = 0.5371282376397237046728, p_u = 0.5384125972291146142972
-Literal LRS Estimate: u = 17, v = 38, p-hat = 0.50253752539442625, p_u = 0.50382542410418805
-	T-Tuple Test Estimate = 0.893216 / 1 bit(s)
-	LRS Test Estimate = 0.989004 / 1 bit(s)
+Literal t-Tuple Estimate: t = 16, p-hat_max = 0.5293426435735436450671, p_u = 0.5306283391902383719306
+Literal LRS Estimate: u = 17, v = 38, p-hat = 0.50289178761526153, p_u = 0.50417968137059619
+	T-Tuple Test Estimate = 0.914226 / 1 bit(s)
+	LRS Test Estimate = 0.987990 / 1 bit(s)
 
 Running Predictor Estimates...
-Literal MultiMCW Prediction Estimate: N = 999937, Pglobal' = 0.51220083657622484 (C = 510881) Plocal can't affect result (r = 23)
-	Multi Most Common in Window (MultiMCW) Prediction Test Estimate = 0.965218 / 1 bit(s)
-Literal Lag Prediction Estimate: N = 999999, Pglobal' = 0.51703279292330406 (C = 515745) Plocal can't affect result (r = 22)
-	Lag Prediction Test Estimate = 0.951672 / 1 bit(s)
-Literal MultiMMC Prediction Estimate: N = 999998, Pglobal' = 0.52492752342935456 (C = 523640) Plocal can't affect result (r = 25)
-	Multi Markov Model with Counting (MultiMMC) Prediction Test Estimate = 0.929810 / 1 bit(s)
-Literal LZ78Y Prediction Estimate: N = 999983, Pglobal' = 0.51697605878242958 (C = 515680) Plocal can't affect result (r = 22)
-	LZ78Y Prediction Test Estimate = 0.951831 / 1 bit(s)
+Literal MultiMCW Prediction Estimate: N = 999937, Pglobal' = 0.51318984074424812 (C = 511870) Plocal can't affect result (r = 21)
+	Multi Most Common in Window (MultiMCW) Prediction Test Estimate = 0.962435 / 1 bit(s)
+Literal Lag Prediction Estimate: N = 999999, Pglobal' = 0.50707133556147099 (C = 505783) Plocal can't affect result (r = 20)
+	Lag Prediction Test Estimate = 0.979739 / 1 bit(s)
+Literal MultiMMC Prediction Estimate: N = 999998, Pglobal' = 0.51625936899512914 (C = 514971) Plocal can't affect result (r = 21)
+	Multi Markov Model with Counting (MultiMMC) Prediction Test Estimate = 0.953832 / 1 bit(s)
+Literal LZ78Y Prediction Estimate: N = 999983, Pglobal' = 0.51628610162097577 (C = 514990) Plocal can't affect result (r = 21)
+	LZ78Y Prediction Test Estimate = 0.953757 / 1 bit(s)
 
-H_original: 0.780352
+H_original: 0.852668

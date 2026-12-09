@@ -73,6 +73,7 @@ module mldsa_accel #(
     // ---------------- poly_arith ----------------
     logic        p_start, p_busy, p_done, p_done_sticky, p_sel;
     logic [1:0]  p_op;
+    logic        p_mac_first, p_mac_last;
     logic [22:0] p_rdata;
     wire         p_we = req && is_coef && is_write && blk == 2'd0;   // RAM write happens in the request cycle
 
@@ -93,7 +94,8 @@ module mldsa_accel #(
     logic [22:0] d_kp_wdata;
 
     poly_arith #(.ZETA_FILE(ZETA_FILE)) u_poly (
-        .clk, .rst, .start(p_start), .op(p_op), .busy(p_busy), .done(p_done),
+        .clk, .rst, .start(p_start), .op(p_op), .mac_first(p_mac_first), .mac_last(p_mac_last),
+        .busy(p_busy), .done(p_done),
         .ext_sel(r_busy | (d_dp_own ? d_kp_sel : p_sel)),
         .ext_we(r_busy ? r_we : d_dp_own ? d_kp_we : p_we),
         .ext_addr(r_busy ? r_addr : d_dp_own ? d_kp_addr : addr[9:2]),
@@ -222,7 +224,7 @@ module mldsa_accel #(
         if (k_done) k_done_sticky <= 1'b1;
 
         if (rst) begin
-            coef_wait <= 1'b0; p_done_sticky <= 1'b0; p_sel <= 1'b0; p_op <= '0; s_mode <= '0;
+            coef_wait <= 1'b0; p_done_sticky <= 1'b0; p_sel <= 1'b0; p_op <= '0; p_mac_first <= 1'b0; p_mac_last <= 1'b0; s_mode <= '0;
             k_done_sticky <= 1'b0; k_sel <= 1'b0; k_op <= '0; t_en <= 1'b0;
         end else if (req) begin
             case (blk)
@@ -240,6 +242,7 @@ module mldsa_accel #(
                         case (addr[3:2])
                             2'd0: if (is_write) begin
                                       p_op <= wdata[1:0];
+                                      p_mac_first <= wdata[2]; p_mac_last <= wdata[3];
                                       if (wdata[8]) begin p_start <= 1'b1; p_done_sticky <= 1'b0; end
                                   end
                             2'd1: if (is_write) p_sel <= wdata[0];

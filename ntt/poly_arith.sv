@@ -2,6 +2,9 @@
 //   op 0 NTT : forward NTT of RAM A in place (Algorithm 41, Cooley-Tukey butterflies)
 //   op 1 INTT: inverse NTT of RAM A in place (Algorithm 42, Gentleman-Sande butterflies, then * 256^-1)
 //   op 2 PWM : RAM A[i] = RAM A[i] * RAM B[i] mod q (pointwise product in the NTT domain)
+//   op 3 MAC : sum = (mac_first ? 0 : RAM D[i]) + RAM A[i] * RAM B[i] mod q, written to the accumulator
+//              RAM D, or to RAM A with mac_last (ready for INTT). A row of the matrix product A * v takes
+//              one MAC per entry and never leaves the unit.
 // Pipelined: one butterfly or element per cycle. A butterfly reads two coefficients and writes two, which
 // is four accesses, and a block RAM has two ports, so the layers go back and forth between RAM A and a
 // scratch RAM C: layer 0 reads A and writes C, layer 1 reads C and writes A, and so on. Eight layers end
@@ -12,7 +15,7 @@
 //          addr RAM/ROM out  operands reg  multiply   reduce 1     reduce 2 -> t, write a +- t
 //
 // Cycles from start to done: NTT 8*(128+5) + 1 = 1 065, INTT 8*(128+5) + (256+5) + 1 = 1 326,
-// PWM 256 + 5 + 1 = 262.
+// PWM and MAC 256 + 5 + 1 = 262.
 module poly_arith #(
     parameter string ZETA_FILE = "zetas.mem"
 ) (
@@ -20,6 +23,8 @@ module poly_arith #(
     input  logic        rst,
     input  logic        start,
     input  logic [1:0]  op,
+    input  logic        mac_first,  // MAC: start a new sum (RAM D is taken as 0)
+    input  logic        mac_last,   // MAC: write the sum to RAM A instead of RAM D
     output logic        busy,
     output logic        done,       // one-cycle pulse
     // external access while idle: ext_sel 0 = RAM A, 1 = RAM B; read latency 1 cycle
@@ -29,7 +34,7 @@ module poly_arith #(
     input  logic [22:0] ext_wdata,
     output logic [22:0] ext_rdata
 );
-    localparam logic [1:0]  OP_NTT = 2'd0, OP_INTT = 2'd1, OP_PWM = 2'd2;
+    localparam logic [1:0]  OP_NTT = 2'd0, OP_INTT = 2'd1, OP_PWM = 2'd2, OP_MAC = 2'd3;
     localparam logic [22:0] Q      = 23'd8380417;
     localparam logic [22:0] F      = 23'd8347681;   // 256^-1 mod q
     localparam int          LAT    = 5;             // issue to write
@@ -73,7 +78,8 @@ module poly_arith #(
     state_t fsm;
 
     logic [1:0] op_r;
-    logic       elem;               // element-wise pass: PWM, or the final scaling of INTT
+    logic       first_r, last_r;    // MAC flags
+    logic       elem;               // element-wise pass: PWM, MAC, or the final scaling of INTT
     logic [2:0] layer;              // butterfly layer 0..7; even layers read A and write C
     logic [7:0] k;                  // butterfly index 0..127, or element index 0..255
     logic [7:0] len, grp, j, jb, m;
@@ -113,23 +119,27 @@ module poly_arith #(
     logic [37:0] y_r;               // t+4
     logic [22:0] a4, b4;
     logic [22:0] t_r, a5, b5;       // t+5
+    logic [22:0] d2, d3, d4, d5;    // MAC addend: RAM D, or 0 for the first product
 
     // ---------------- memories ----------------
-    logic [7:0]  a_addr_a, a_addr_b, c_addr_a, c_addr_b, b_addr_a;
-    logic        a_we_a, a_we_b, c_we, b_we_a;
+    logic [7:0]  a_addr_a, a_addr_b, c_addr_a, c_addr_b, b_addr_a, d_addr_b;
+    logic        a_we_a, a_we_b, c_we, b_we_a, d_we;
     logic [22:0] a_wd_a, a_wd_b, c_wd_a, c_wd_b, b_wd_a;
-    logic [22:0] a_rd_a, a_rd_b, c_rd_a, c_rd_b, b_rd_a, b_rd_b;
+    logic [22:0] a_rd_a, a_rd_b, c_rd_a, c_rd_b, b_rd_a, b_rd_b, d_rd_a, d_rd_b;
     logic [22:0] out0, out1;        // butterfly outputs, written at t+5
+    logic [22:0] eout;              // element pass output: the product, or the MAC sum
 
     always_comb begin
         out0 = (op_r == OP_NTT) ? add_mod(a5, t_r) : add_mod(a5, b5);
         out1 = (op_r == OP_NTT) ? sub_mod(a5, t_r) : t_r;
+        eout = (op_r == OP_MAC) ? add_mod(t_r, d5) : t_r;
     end
 
     wire wr      = v_p[LAT];
     wire wr_a_bf = wr && !e_p[LAT] &&  c_p[LAT];   // butterfly writes A (odd layer)
     wire wr_c    = wr && !e_p[LAT] && !c_p[LAT];   // butterfly writes C (even layer)
-    wire wr_el   = wr &&  e_p[LAT];                // element pass writes A through port b
+    wire wr_d    = wr &&  e_p[LAT] && (op_r == OP_MAC) && !last_r;   // MAC writes the accumulator
+    wire wr_el   = wr &&  e_p[LAT] && !wr_d;      // other element passes write A through port b
 
     always_comb begin
         // RAM A port a: external access, butterfly write (odd layer), or read (even layer, element pass)
@@ -144,7 +154,7 @@ module poly_arith #(
         if (wr_a_bf) begin
             a_addr_b = jb_p[LAT]; a_we_b = 1'b1; a_wd_b = out1;
         end else if (wr_el) begin
-            a_addr_b = ja_p[LAT]; a_we_b = 1'b1; a_wd_b = t_r;
+            a_addr_b = ja_p[LAT]; a_we_b = 1'b1; a_wd_b = eout;
         end else begin
             a_addr_b = jb; a_we_b = 1'b0; a_wd_b = out1;
         end
@@ -154,7 +164,10 @@ module poly_arith #(
         c_addr_b = wr_c ? jb_p[LAT] : jb;
         c_wd_a   = out0;
         c_wd_b   = out1;
-        // RAM B: external access, read by PWM
+        // RAM D (accumulator): read through port a, written through port b
+        d_we     = wr_d;
+        d_addr_b = ja_p[LAT];
+        // RAM B: external access, read by PWM and MAC
         b_addr_a = (fsm == IDLE) ? ext_addr : k;
         b_we_a   = (fsm == IDLE) & ext_we & ext_sel;
         b_wd_a   = ext_wdata;
@@ -172,6 +185,10 @@ module poly_arith #(
         .clk, .addr_a(c_addr_a), .addr_b(c_addr_b), .we_a(c_we), .we_b(c_we),
         .wd_a(c_wd_a), .wd_b(c_wd_b), .rd_a(c_rd_a), .rd_b(c_rd_b));
 
+    tdp_ram #(.W(23), .D(256)) u_ram_d (
+        .clk, .addr_a(k), .addr_b(d_addr_b), .we_a(1'b0), .we_b(d_we),
+        .wd_a(23'd0), .wd_b(eout), .rd_a(d_rd_a), .rd_b(d_rd_b));
+
     assign ext_rdata = ext_sel ? b_rd_a : a_rd_a;
     assign busy      = (fsm != IDLE);
 
@@ -184,8 +201,10 @@ module poly_arith #(
         z_q <= zrom[m];
         // t+1 -> t+2: multiplier operands
         a2 <= ra; b2 <= rb;
+        d2 <= first_r ? 23'd0 : d_rd_a;
+        d3 <= d2; d4 <= d3; d5 <= d4;
         if (e_p[1]) begin
-            mx <= (op_r == OP_PWM) ? b_rd_a : F;
+            mx <= (op_r == OP_INTT) ? F : b_rd_a;
             my <= {1'b0, a_rd_a};
         end else if (op_r == OP_NTT) begin
             mx <= z_q;                           // t = zeta * b
@@ -220,7 +239,8 @@ module poly_arith #(
             case (fsm)
                 IDLE: if (start) begin
                     op_r <= op; layer <= '0; k <= '0;
-                    elem <= (op == OP_PWM); fsm <= RUN;
+                    first_r <= mac_first; last_r <= mac_last;
+                    elem <= (op == OP_PWM) || (op == OP_MAC); fsm <= RUN;
                 end
                 RUN: begin
                     k <= k + 1'b1;

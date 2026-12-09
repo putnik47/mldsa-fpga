@@ -17,6 +17,8 @@
 #define CYCLE_ADDR   (0x10000020u | IO_BIT)
 #define REG(a)       (*(volatile uint32_t *)(a))
 
+// poly_arith: write op (bits 1:0: NTT, INTT, PWM, MAC), MAC first (bit 2), MAC last (bit 3), start (bit 8);
+// read bit 0 busy, bit 1 done
 #define POLY_CTRL    (MLDSA_BASE + 0x000000u)
 #define POLY_SEL     (MLDSA_BASE + 0x000004u)
 #define POLY_COEF    ((volatile uint32_t *)(MLDSA_BASE + 0x001000u))

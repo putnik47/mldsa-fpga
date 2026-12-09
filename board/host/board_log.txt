@@ -3,37 +3,37 @@ RUN
 ML-DSA-44 on Arty A7-35T, VexRiscv + SHAKE / NTT / sampler accelerators
 READY
 GOT 260232 bytes, sum 0xe7e6c9c1, DDR3 read back OK
-tcId 1: accepted (expected), cycles 213491 (ExpandA 19005, H(pk)+H(tr||M') 10060, A*z 30980)
-tcId 2: rejected (expected), cycles 211903 (ExpandA 18996, H(pk)+H(tr||M') 9680, A*z 30896)
-tcId 3: accepted (expected), cycles 207230 (ExpandA 18996, H(pk)+H(tr||M') 4437, A*z 30896)
-tcId 4: rejected (expected), cycles 208449 (ExpandA 18996, H(pk)+H(tr||M') 5870, A*z 30896)
-tcId 5: rejected (expected), cycles 2058
-tcId 6: rejected (expected), cycles 210945 (ExpandA 18996, H(pk)+H(tr||M') 8144, A*z 30896)
-tcId 7: accepted (expected), cycles 209807 (ExpandA 18996, H(pk)+H(tr||M') 6697, A*z 30896)
-tcId 8: rejected (expected), cycles 211615 (ExpandA 18996, H(pk)+H(tr||M') 9080, A*z 30896)
-tcId 9: rejected (expected), cycles 209069 (ExpandA 18996, H(pk)+H(tr||M') 6763, A*z 30896)
-tcId 10: rejected (expected), cycles 209436 (ExpandA 19005, H(pk)+H(tr||M') 6848, A*z 30896)
-tcId 11: rejected (expected), cycles 206043 (ExpandA 18996, H(pk)+H(tr||M') 3348, A*z 30896)
-tcId 12: rejected (expected), cycles 2250
-tcId 13: rejected (expected), cycles 210447 (ExpandA 19005, H(pk)+H(tr||M') 7877, A*z 30896)
-tcId 14: rejected (expected), cycles 2106
-tcId 15: rejected (expected), cycles 211357 (ExpandA 18996, H(pk)+H(tr||M') 8721, A*z 30896)
-tcId 106: rejected (expected), cycles 211004 (ExpandA 18996, H(pk)+H(tr||M') 8447, A*z 30896)
-tcId 107: accepted (expected), cycles 209053 (ExpandA 18996, H(pk)+H(tr||M') 6375, A*z 30896)
-tcId 108: rejected (expected), cycles 208282 (ExpandA 18996, H(pk)+H(tr||M') 5611, A*z 30896)
-tcId 109: rejected (expected), cycles 211296 (ExpandA 18996, H(pk)+H(tr||M') 8509, A*z 30896)
-tcId 110: rejected (expected), cycles 210429 (ExpandA 18996, H(pk)+H(tr||M') 7709, A*z 30896)
-tcId 111: rejected (expected), cycles 207843 (ExpandA 19005, H(pk)+H(tr||M') 5469, A*z 30896)
-tcId 112: rejected (expected), cycles 209394 (ExpandA 18996, H(pk)+H(tr||M') 6822, A*z 30896)
-tcId 113: rejected (expected), cycles 209391 (ExpandA 18996, H(pk)+H(tr||M') 7007, A*z 30896)
-tcId 114: accepted (expected), cycles 210868 (ExpandA 18996, H(pk)+H(tr||M') 7961, A*z 30896)
-tcId 115: rejected (expected), cycles 2298
-tcId 116: rejected (expected), cycles 2226
-tcId 117: rejected (expected), cycles 2154
-tcId 118: rejected (expected), cycles 211949 (ExpandA 18996, H(pk)+H(tr||M') 9088, A*z 30896)
-tcId 119: rejected (expected), cycles 212793 (ExpandA 19005, H(pk)+H(tr||M') 9798, A*z 30896)
-tcId 120: accepted (expected), cycles 212295 (ExpandA 19005, H(pk)+H(tr||M') 9054, A*z 30896)
-valid signatures: average 210457 cycles = 2104 us at 100 MHz
+tcId 1: accepted (expected), cycles 176618 (ExpandA 18602, H(pk)+H(tr||M') 10038, A*z 9781)
+tcId 2: rejected (expected), cycles 175195 (ExpandA 18602, H(pk)+H(tr||M') 9595, A*z 9781)
+tcId 3: accepted (expected), cycles 170521 (ExpandA 18602, H(pk)+H(tr||M') 4312, A*z 9781)
+tcId 4: rejected (expected), cycles 171701 (ExpandA 18602, H(pk)+H(tr||M') 5805, A*z 9781)
+tcId 5: rejected (expected), cycles 2101
+tcId 6: rejected (expected), cycles 174181 (ExpandA 18602, H(pk)+H(tr||M') 8019, A*z 9781)
+tcId 7: accepted (expected), cycles 173020 (ExpandA 18602, H(pk)+H(tr||M') 6572, A*z 9781)
+tcId 8: rejected (expected), cycles 174869 (ExpandA 18602, H(pk)+H(tr||M') 9015, A*z 9781)
+tcId 9: rejected (expected), cycles 172327 (ExpandA 18602, H(pk)+H(tr||M') 6658, A*z 9781)
+tcId 10: rejected (expected), cycles 172759 (ExpandA 18602, H(pk)+H(tr||M') 6723, A*z 9781)
+tcId 11: rejected (expected), cycles 169257 (ExpandA 18602, H(pk)+H(tr||M') 3223, A*z 9781)
+tcId 12: rejected (expected), cycles 2293
+tcId 13: rejected (expected), cycles 173710 (ExpandA 18602, H(pk)+H(tr||M') 7752, A*z 9781)
+tcId 14: rejected (expected), cycles 2149
+tcId 15: rejected (expected), cycles 174531 (ExpandA 18602, H(pk)+H(tr||M') 8596, A*z 9781)
+tcId 106: rejected (expected), cycles 174178 (ExpandA 18602, H(pk)+H(tr||M') 8322, A*z 9781)
+tcId 107: accepted (expected), cycles 172364 (ExpandA 18602, H(pk)+H(tr||M') 6250, A*z 9781)
+tcId 108: rejected (expected), cycles 171614 (ExpandA 18602, H(pk)+H(tr||M') 5546, A*z 9781)
+tcId 109: rejected (expected), cycles 174448 (ExpandA 18602, H(pk)+H(tr||M') 8384, A*z 9781)
+tcId 110: rejected (expected), cycles 173641 (ExpandA 18602, H(pk)+H(tr||M') 7584, A*z 9781)
+tcId 111: rejected (expected), cycles 171086 (ExpandA 18602, H(pk)+H(tr||M') 5344, A*z 9781)
+tcId 112: rejected (expected), cycles 172688 (ExpandA 18602, H(pk)+H(tr||M') 6697, A*z 9781)
+tcId 113: rejected (expected), cycles 172623 (ExpandA 18602, H(pk)+H(tr||M') 6882, A*z 9781)
+tcId 114: accepted (expected), cycles 174179 (ExpandA 18602, H(pk)+H(tr||M') 7836, A*z 9781)
+tcId 115: rejected (expected), cycles 2341
+tcId 116: rejected (expected), cycles 2269
+tcId 117: rejected (expected), cycles 2197
+tcId 118: rejected (expected), cycles 175163 (ExpandA 18602, H(pk)+H(tr||M') 9023, A*z 9781)
+tcId 119: rejected (expected), cycles 176018 (ExpandA 18602, H(pk)+H(tr||M') 9673, A*z 9781)
+tcId 120: accepted (expected), cycles 175557 (ExpandA 18602, H(pk)+H(tr||M') 8929, A*z 9781)
+valid signatures: average 173709 cycles = 1737 us at 100 MHz
 RESULT: PASS 30/30
 READY
 

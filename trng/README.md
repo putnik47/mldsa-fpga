@@ -36,7 +36,7 @@ routing), and the XOR of 8 rings in phase is 0. The adaptive proportion test fai
 and the board refused to make keys: `ERROR: entropy source failed a health test`.
 
 The rings now have different lengths, so they run at clearly different frequencies and do not lock. The
-fixed design was checked on four builds: several reprogrammings, and 65 to 86 collections in a row on a
+fixed design was checked on five builds: several reprogrammings, and 56 to 86 collections in a row on a
 warm board over three to four minutes, with no health-test failure.
 
 ## Entropy assessment
@@ -47,28 +47,28 @@ nothing is lost while the UART sends) and `trng/assess.sh` runs the NIST
 The non-IID track (section 6.3) is valid for any source and is the one used here; the IID tests are not
 part of the result (their permutation rounds were not run to the end).
 
-Rings of 3 to 17 stages, four builds of the same source RTL; only the placement differs (the builds also
-differ in the AES core, the pipelined NTT units and the health-test cutoffs):
+Rings of 3 to 17 stages, five builds of the same source RTL; only the placement differs (the builds also
+differ in the AES core, the polynomial units and the health-test cutoffs):
 
-| Estimator (non-IID track, SP 800-90B 6.3) | Build A | Build B | Build C | Build D (committed, `data/`) | First design (8 x 3), two builds |
-|---|---|---|---|---|---|
-| Ones in the samples | 55.6 % | 52.0 % | 60.2 % | 51.4 % | 53.7 % / 52.2 % |
-| Most common value | 0.842 | 0.939 | 0.728 | 0.957 | 0.894 / 0.935 |
-| Collision | 0.829 | 0.914 | 0.739 | **0.780** | 0.827 / 0.880 |
-| Markov | 0.846 | 0.944 | 0.734 | 0.919 | 0.893 / 0.938 |
-| Compression | **0.656** | **0.806** | **0.520** | 0.816 | **0.723 / 0.780** |
-| t-Tuple | 0.827 | 0.910 | 0.726 | 0.893 | 0.867 / 0.888 |
-| Longest repeated substring | 0.965 | 0.977 | 0.898 | 0.989 | 0.988 / 0.993 |
-| MultiMCW / Lag / MultiMMC / LZ78Y prediction | 0.844 / 0.964 / 0.842 / 0.842 | 0.945 / 0.988 / 0.939 / 0.939 | 0.729 / 0.930 / 0.728 / 0.728 | 0.965 / 0.952 / 0.930 / 0.952 | |
-| **Assessed: minimum** | **0.66** | **0.81** | **0.52** | **0.78** | **0.72 / 0.78** |
+| Estimator (non-IID track, SP 800-90B 6.3) | Build A | Build B | Build C | Build D | Build E (committed, `data/`) | First design (8 x 3), two builds |
+|---|---|---|---|---|---|---|
+| Ones in the samples | 55.6 % | 52.0 % | 60.2 % | 51.4 % | 51.5 % | 53.7 % / 52.2 % |
+| Most common value | 0.842 | 0.939 | 0.728 | 0.957 | 0.954 | 0.894 / 0.935 |
+| Collision | 0.829 | 0.914 | 0.739 | **0.780** | 1.000 | 0.827 / 0.880 |
+| Markov | 0.846 | 0.944 | 0.734 | 0.919 | 0.965 | 0.893 / 0.938 |
+| Compression | **0.656** | **0.806** | **0.520** | 0.816 | **0.853** | **0.723 / 0.780** |
+| t-Tuple | 0.827 | 0.910 | 0.726 | 0.893 | 0.914 | 0.867 / 0.888 |
+| Longest repeated substring | 0.965 | 0.977 | 0.898 | 0.989 | 0.988 | 0.988 / 0.993 |
+| MultiMCW / Lag / MultiMMC / LZ78Y prediction | 0.844 / 0.964 / 0.842 / 0.842 | 0.945 / 0.988 / 0.939 / 0.939 | 0.729 / 0.930 / 0.728 / 0.728 | 0.965 / 0.952 / 0.930 / 0.952 | 0.962 / 0.980 / 0.954 / 0.954 | |
+| **Assessed: minimum** | **0.66** | **0.81** | **0.52** | **0.78** | **0.85** | **0.72 / 0.78** |
 
-The placement moves the assessment between 0.52 and 0.81 bits per sample. Each time a build came out
+The placement moves the assessment between 0.52 and 0.85 bits per sample. Each time a build came out
 lower than the value the cutoffs were set for, the cutoffs were lowered and the board rebuilt: H = 0.7 for
 the first design, 0.6 after build A, 0.5 after build C. With H = 0.52, the lowest assessment so far:
 
 - **Health test cutoffs** are computed for H = 0.5, below every assessment, with a false-alarm
   probability of 2^-20 (`cutoffs.py`): repetition count 41, adaptive proportion 793 of 1024. The board
-  data stays far from both: the longest run is 22 samples, the largest count in a window 590 (build C:
+  data stays far from both: the longest run is 20 samples, the largest count in a window 580 (build C:
   23 and 670).
 - **Conditioning**: 1024 samples carry at least 530 bits of min-entropy, more than the 256 + 64 bits that
   SP 800-90B 3.1.5.1.2 asks for a full-entropy 256-bit output. This full-entropy output is what allows
@@ -77,7 +77,7 @@ the first design, 0.6 after build A, 0.5 after build C. With H = 0.52, the lowes
 ## Limits
 
 - The placement is not fixed: every build places and routes the rings anew, and the assessment moved
-  between 0.52 and 0.81 bits per sample. The next step is to lock the rings into a Pblock with fixed
+  between 0.52 and 0.85 bits per sample. The next step is to lock the rings into a Pblock with fixed
   placement, so that one assessment holds for every build; until then each build has to be assessed again.
 - One board, room temperature, one supply. The entropy of ring oscillators also depends on the
   environment; a real product assesses several devices and conditions, and the restart tests of

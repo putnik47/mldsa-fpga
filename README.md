@@ -12,7 +12,7 @@ Status:
   The same hardware runs ML-KEM-512 and ML-KEM-1024 (a firmware build option); in simulation all three
   parameter sets match the NIST keyGen and encapDecap vectors byte for byte.
 - **ML-DSA-44 KeyGen, Sign and Verify run on the board.** Verify passes all 30 NIST ACVP sigVer vectors
-  (2.1 ms per valid signature on average). A document signed on the board (`board/host/demo/`) verifies in
+  (1.7 ms per valid signature on average). A document signed on the board (`board/host/demo/`) verifies in
   OpenSSL 3.5, and the board signature is byte for byte the deterministic signature OpenSSL makes from the
   same key seed.
 - **On-chip entropy source** with the SP 800-90B health tests in hardware and SHA3-256 conditioning: the
@@ -66,7 +66,7 @@ Its DMA engine is a second master on the RAM data port:
 | Keccak-f[1600] | `keccak/keccak_f1600.sv` | Full permutation, one round per clock, 24 cycles |
 | SHAKE / SHA3 | `keccak/shake.sv` | SHAKE128 / SHAKE256 (both standards) and SHA3-256 / SHA3-512 (ML-KEM H and G) sponge with 64-bit valid/ready input and output streams, lane-shifting rate |
 | NTT | `ntt/ntt.sv` | ML-DSA forward NTT, n = 256, q = 8380417, one Cooley-Tukey butterfly every 6 cycles: the first stand-alone version, not in the SoC |
-| ML-DSA polynomial unit | `ntt/poly_arith.sv` | NTT, inverse NTT (Gentleman-Sande, scaled by 256^-1) and pointwise multiply sharing one pipelined multiplier: one butterfly or element per cycle, layers alternating between RAM A and a scratch RAM |
+| ML-DSA polynomial unit | `ntt/poly_arith.sv` | NTT, inverse NTT (Gentleman-Sande, scaled by 256^-1), pointwise multiply and multiply-accumulate into an accumulator RAM, sharing one pipelined multiplier: one butterfly or element per cycle, layers alternating between RAM A and a scratch RAM |
 | ML-DSA sampler | `keccak/rej_sampler.sv` | RejNTTPoly (FIPS 204 Algorithm 30): cuts the SHAKE128 stream into 3-byte groups, keeps z < q and writes 256 coefficients straight into the polynomial unit memory |
 | ML-KEM polynomial unit | `kem/kem_poly.sv` | NTT (7 layers), inverse NTT (scaled by 128^-1 = 3303) and BaseCaseMultiply (FIPS 203 Algorithms 9 to 12), q = 3329, one pipelined multiplier (one butterfly or product per cycle), Barrett reduction |
 | ML-KEM sampler | `kem/kem_sampler.sv` | SampleNTT (FIPS 203 Algorithm 7): the SHAKE128 stream as 12-bit candidates, keeps d < q, writes 256 coefficients into `kem_poly` memory |
@@ -138,6 +138,7 @@ Accelerator cycle counts, from start to done (the unit tests check them exactly)
 | Keccak-f[1600] | 24 | |
 | ML-DSA NTT / inverse NTT / pointwise multiply | 1 065 / 1 326 / 262 | 6 145 / 7 681 / 1 537 |
 | ML-DSA polynomial product (NTT + PWM + INTT) | 2 653 | 15 363 |
+| ML-DSA multiply-accumulate (MAC: sum += A * B in the accumulator RAM) | 262 | |
 | Same product run from PicoRV32 firmware, including data transfer | 44 823 | 62 589 |
 | ML-KEM NTT / inverse NTT | 1 201 / 1 201 | 6 273 / 8 065 |
 | ML-KEM BaseCaseMultiply | 671 | 2 177 |
@@ -431,10 +432,35 @@ byte for byte the one OpenSSL makes:
 | On the board: Verify, average of the 30 NIST cases | 2.84 ms | 2.10 ms | |
 | On the board: Sign of `document.txt`, 1 attempt | 7.31 ms | 4.55 ms | |
 
-Each further attempt now costs about 195 K cycles, of which w = A * NTT(y) is the largest part (64 K: the
-16 products with their sampling and the accumulation in memory by DMA), then HighBits and w1Encode (32 K),
-ExpandMask (28 K) and the z check (28 K). A single-attempt signature also pays 120 K once for unpacking
-the secret key and the 12 NTTs of s1, s2 and t0.
+After the firmware step each further attempt cost about 195 K cycles, and the largest part was
+w = A * NTT(y) (64 K): for each of the 16 products the DMA read the product out of the polynomial unit,
+added it to the row sum in memory and wrote it back, and each finished row went back in for the inverse NTT.
+
+### An accumulator in the polynomial unit
+
+`poly_arith` now has a fourth RAM, the accumulator, and a multiply-accumulate operation (MAC, 262 cycles):
+sum = (first ? 0 : sum) + A[i] * B[i] mod q, written back to the accumulator, or with the last product
+straight to RAM A, where the inverse NTT takes it. A row of A * y is four MACs and one INTT; only y_hat[j]
+goes in (the sampler writes A[i][j] into RAM B as before) and only the finished row comes out. Verify uses
+it for w = A * z - c * t1 * 2^d as well: the firmware negates t1 * 2^d before its NTT, so -c * t1 * 2^d is
+the first product of the sum. The unit test checks sums of one to four products (also with q - 1 everywhere),
+that a new sum does not see the old one, and a full row against the schoolbook product.
+
+| VexRiscv, cycles | Firmware step | Accumulator | |
+|---|---|---|---|
+| ML-DSA-44 Sign, 1 attempt (tcId 110) | 452 K | 425 K | -6 % |
+| ML-DSA-44 Sign, 13 attempts (tcId 182) | 2.79 M | 2.44 M | -13 % |
+| w = A * NTT(y), per attempt | 64 K | 37 K | |
+| ML-DSA-44 Verify | 207 K | 171 K | -17 % |
+| of which A&middot;z products | 30.7 K | 9.7 K | |
+| ML-DSA-44 KeyGen | 415 K | 390 K | -6 % |
+| On the board: Verify, average of the 30 NIST cases | 2.10 ms | 1.74 ms | |
+| On the board: Sign of `document.txt`, 1 attempt | 4.55 ms | 4.28 ms | |
+
+It costs 70 LUTs and half a BRAM tile on the whole board. Each further attempt of Sign now costs about
+168 K cycles: w = A * NTT(y) 37 K (18 K of it the sampling of A), HighBits and w1Encode 31 K, ExpandMask
+28 K, the z check 28 K. A single-attempt signature also pays 120 K once for unpacking the secret key and
+the 12 NTTs of s1, s2 and t0.
 
 ## Signing a file on the board
 
@@ -452,9 +478,9 @@ powershell -File host\check_signature.ps1 -File host\demo\document.txt   # the s
 On VexRiscv:
 
 ```
-KEYGEN cycles 416051 (ExpandA 17949)
+KEYGEN cycles 390784 (ExpandA 17914)
 GOT 193 bytes, sum 0xb32712ba, DDR3 read back OK
-SIGN attempts 1, cycles 455079 (ExpandA 18009, H(tr||M') 3950)
+SIGN attempts 1, cycles 427984 (ExpandA 18034, H(tr||M') 4037)
 
 OK    public key from the board = Python KeyGen(seed)
 OK    Python Verify accepts the board signature
@@ -465,7 +491,7 @@ OK    openssl key from the same seed has the same public key
 OK    openssl deterministic signature = board signature, byte for byte
 ```
 
-KeyGen takes 4.2 ms, and a signature 4.6 ms with one attempt of the rejection loop and about 1.9 ms for
+KeyGen takes 3.9 ms, and a signature 4.3 ms with one attempt of the rejection loop and about 1.7 ms for
 each further attempt (the number of attempts depends on the key and the message). `board/host/demo/` has a document signed on the board (with the earlier
 PicoRV32 build), its signature and the public key, so anyone can check it:
 
@@ -479,10 +505,10 @@ signs hedged: rnd is 32 fresh bytes from the entropy source, so two signatures o
 above). OpenSSL cannot rebuild such a key, so `host/trng_sign.ps1` checks by verification:
 
 ```
-KEYGEN cycles 415929 (ExpandA 17949)
-hedged 1:      SIGN attempts 9, cycles 1934572 (ExpandA 162553, H(tr||M') 3948)
-hedged 2:      SIGN attempts 4, cycles 926034 (ExpandA 72173, H(tr||M') 3951)
-deterministic: SIGN attempts 4, cycles 1051428 (ExpandA 72213, H(tr||M') 3948)
+KEYGEN cycles 390311 (ExpandA 17914)
+hedged 1:      SIGN attempts 3, cycles 734537 (ExpandA 54018, H(tr||M') 4036)
+hedged 2:      SIGN attempts 4, cycles 821079 (ExpandA 72010, H(tr||M') 3918)
+deterministic: SIGN attempts 2, cycles 560815 (ExpandA 36006, H(tr||M') 3916)
 OK    openssl verifies hedged signature 1 with the board public key
 OK    openssl verifies hedged signature 2
 OK    the two hedged signatures of the same document differ
@@ -512,23 +538,24 @@ The 30 NIST ML-DSA cases (about 250 KB) do not fit in the BRAM, so they go to DD
 ```
 ML-DSA-44 on Arty A7-35T, VexRiscv + SHAKE / NTT / sampler accelerators
 GOT 260232 bytes, sum 0xe7e6c9c1, DDR3 read back OK
-tcId 9: rejected (expected), cycles 209069 (ExpandA 18996, H(pk)+H(tr||M') 6763, A*z 30896)
+tcId 9: rejected (expected), cycles 172327 (ExpandA 18602, H(pk)+H(tr||M') 6658, A*z 9781)
 ...
-tcId 120: accepted (expected), cycles 212295 (ExpandA 19005, H(pk)+H(tr||M') 9054, A*z 30896)
-valid signatures: average 210457 cycles = 2104 us at 100 MHz
+tcId 120: accepted (expected), cycles 175557 (ExpandA 18602, H(pk)+H(tr||M') 8929, A*z 9781)
+valid signatures: average 173709 cycles = 1737 us at 100 MHz
 RESULT: PASS 30/30
 ```
 
 Full log: `board/host/board_log.txt`. With PicoRV32 the same test took 14.8 ms per valid signature
 (the ACVP file has since been regenerated by NIST, so the case set is not exactly the same), 7.5 ms on
-VexRiscv before the DMA, 3.8 ms before the pipelined polynomial unit and 2.8 ms before the faster
-Decompose in the firmware.
+VexRiscv before the DMA, 3.8 ms before the pipelined polynomial unit, 2.8 ms before the faster
+Decompose in the firmware and 2.1 ms before the accumulator.
 
 The DMA halved the verify time. Before it, H(pk) and H(tr || M') took 170 K to 256 K cycles of a
 730 K to 816 K verify, because the CPU pushed the 1312-byte key and the message into SHAKE byte by byte;
 now `soc/shake_io.h`, shared by both firmwares, sends long blocks in the BRAM by DMA (3 K to 9 K cycles).
 The DMA also has an ML-DSA mode for `poly_arith` (one 23-bit coefficient per word, sums mod 8380417), which
-halved the A&middot;z products (103 K to 51 K cycles) and speeds up KeyGen and Sign. Data in DDR3, like a file
+halved the A&middot;z products (103 K to 51 K cycles) and sped up KeyGen and Sign; the accumulator in
+`poly_arith` later replaced it there (51 K, then 31 K with the pipelined unit, to 10 K). Data in DDR3, like a file
 to sign, is not reachable by the DMA and takes the CPU path.
 
 ## Implementation results
@@ -548,23 +575,25 @@ Arty A7-35T board SoC, full implementation with the MIG IP and the board constra
 
 | Design | LUT | FF | BRAM | DSP | Worst slack |
 |---|---|---|---|---|---|
-| Whole board | 14 700 (71 %) | 9 796 | 26 (52 %) | 8 | 0.55 ns |
-| of which VexRiscv | 1 920 | 1 278 | 5 | 4 | |
-| of which accelerators (ML-DSA, ML-KEM, DMA, TRNG, AES) | 8 134 | 4 028 | 5 | 4 | |
-| of which SHAKE (shared) | 3 681 | 1 619 | 0 | 0 | |
-| of which ML-DSA polynomial unit (poly_arith, pipelined) | 684 | 168 | 3 | 2 | |
-| of which ML-KEM only (kem_poly, kem_sampler, kem_cbd) | 1 023 | 303 | 2 | 2 | |
-| of which ML-KEM polynomial unit (kem_poly, pipelined) | 604 | 133 | 2 | 2 | |
-| of which DMA (accel_dma, ML-KEM and ML-DSA modes) | 552 | 179 | 0 | 0 | |
-| of which entropy source with health tests (trng) | 158 | 79 | 0 | 0 | |
-| of which AES-256 core (aes_core) | 1 220 | 397 | 0 | 0 | |
+| Whole board | 14 770 (71 %) | 9 808 | 26.5 (53 %) | 8 | 0.27 ns |
+| of which VexRiscv | 1 917 | 1 278 | 5 | 4 | |
+| of which accelerators (ML-DSA, ML-KEM, DMA, TRNG, AES) | 8 205 | 4 041 | 5.5 | 4 | |
+| of which SHAKE (shared) | 3 682 | 1 619 | 0 | 0 | |
+| of which ML-DSA polynomial unit (poly_arith, pipelined, with the accumulator) | 777 | 216 | 3.5 | 2 | |
+| of which ML-KEM only (kem_poly, kem_sampler, kem_cbd) | 1 025 | 266 | 2 | 2 | |
+| of which ML-KEM polynomial unit (kem_poly, pipelined) | 605 | 96 | 2 | 2 | |
+| of which DMA (accel_dma, ML-KEM and ML-DSA modes) | 550 | 179 | 0 | 0 | |
+| of which entropy source with health tests (trng) | 139 | 79 | 0 | 0 | |
+| of which AES-256 core (aes_core) | 1 217 | 397 | 0 | 0 | |
 | of which GHASH (ghash) | 636 | 518 | 0 | 0 | |
-| of which MIG DDR3 controller | 4 312 | 3 550 | 0 | 0 | |
-| Whole board minus the MIG (CPU, 64 KB BRAM, accelerators, DMA, TRNG, AES, UART, DDR3 bridge) | 10 388 | 6 246 | 26 | 8 | |
+| of which MIG DDR3 controller | 4 314 | 3 550 | 0 | 0 | |
+| Whole board minus the MIG (CPU, 64 KB BRAM, accelerators, DMA, TRNG, AES, UART, DDR3 bridge) | 10 456 | 6 258 | 26.5 | 8 | |
 
 The pipelined polynomial units cost 141 LUTs and 1.5 BRAM tiles (the scratch RAMs) on the whole board
 compared with the build before them (14 546 LUTs, 9 805 FFs, 24.5 BRAM, 9 DSP), and the worst slack
-went from 0.39 to 0.55 ns.
+went from 0.39 to 0.55 ns. The accumulator added 70 LUTs and half a BRAM tile (14 770 LUTs). The worst
+slack of that build, 0.27 ns, is in the Barrett reduction of `kem_poly`, which did not change: its slack
+moves with the placement from build to build.
 
 Adding ML-KEM to an ML-DSA design costs about 1 000 LUTs (plus the DMA), because the SHAKE core, the largest block, is shared.
 The board numbers vary by several hundred LUTs between builds, mostly in SHAKE, whose code did not change:
@@ -587,9 +616,10 @@ is registered before the multiplier: without that register the ROM-to-DSP path f
 
 Still open:
 
-- **ML-DSA Sign**: profiled (see "Where Sign spends its time"); after the firmware step the largest parts of
-  an attempt are w = A * NTT(y) with the accumulation in memory, HighBits and w1Encode, ExpandMask and the
-  z check, the candidates for hardware.
+- **ML-DSA Sign**: profiled (see "Where Sign spends its time"); after the firmware step and the accumulator
+  an attempt is spread over w = A * NTT(y) (37 K, half of it the sampling of A), HighBits and w1Encode,
+  ExpandMask and the z check (about 30 K each). ExpandMask in hardware (SHAKE256 straight into the
+  polynomial unit, like the CBD sampler of ML-KEM) is the next candidate.
 - **The ML-KEM CPU work** (unpacking, compression, encoding, G and H) is now about 60 % of Encaps; the
   polynomial unit is about 26 %.
 - **The pipeline drains between NTT layers** (5 or 6 cycles each, about 4 % of an NTT), and the ML-KEM NTT

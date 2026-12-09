@@ -14,7 +14,9 @@
 #define HW_SAMPLER 1
 #endif
 
-enum { OP_NTT = 0, OP_INTT = 1, OP_PWM = 2 };
+enum { OP_NTT = 0, OP_INTT = 1, OP_PWM = 2, OP_MAC = 3 };
+// MAC flags in POLY_CTRL: start a new sum in the accumulator RAM, write the sum to RAM A
+enum { MAC_FIRST = 4, MAC_LAST = 8 };
 enum { RAM_A = 0, RAM_B = 1 };
 enum { SHAKE128 = 0, SHAKE256 = 1 };
 
@@ -68,16 +70,6 @@ static void poly_run(int op)
 // ---------------- helpers ----------------
 static inline uint32_t addq(uint32_t a, uint32_t b) { uint32_t s = a + b; return s >= Q ? s - Q : s; }
 
-// acc += RAM A mod q
-static void poly_acc(uint32_t *acc)
-{
-    if (sh_dma_ok((const uint8_t *)acc)) {
-        dma_run(acc, DMA_DSA | DMA_POLYADD);
-        return;
-    }
-    REG(POLY_SEL) = RAM_A;
-    for (int k = 0; k < 256; k++) acc[k] = addq(acc[k], POLY_COEF[k]);
-}
 static inline uint32_t subq(uint32_t a, uint32_t b) { return a >= b ? a - b : a + Q - b; }
 
 // nb bits (nb <= 25) at bit position pos, little-endian bit order (FIPS 204 BitsToBytes)
@@ -228,14 +220,12 @@ int mldsa44_verify(const uint8_t *pk, const uint8_t *msg, uint32_t mlen, const u
     // w'_approx = INTT(A*NTT(z) - NTT(c)*NTT(t1 * 2^d)), row by row; A is generated on the fly
     memset(w1e, 0, sizeof w1e);
     for (int i = 0; i < KK; i++) {
-        for (int k = 0; k < 256; k++)
-            tmp[k] = getbits(t1p + 320 * i, 10 * k, 10) << D;      // < q, no reduction needed
+        for (int k = 0; k < 256; k++)                              // -t1 * 2^d mod q
+            tmp[k] = subq(0, getbits(t1p + 320 * i, 10 * k, 10) << D);
         poly_write(RAM_A, tmp);
         poly_run(OP_NTT);
         poly_write(RAM_B, chat);
-        poly_run(OP_PWM);
-        poly_read(RAM_A, acc);
-        for (int k = 0; k < 256; k++) acc[k] = subq(0, acc[k]);    // acc = -c*t1*2^d
+        poly_run(OP_MAC | MAC_FIRST);                              // sum = -c*t1*2^d
 
         for (int j = 0; j < LL; j++) {
             uint32_t te = cycles();
@@ -250,11 +240,9 @@ int mldsa44_verify(const uint8_t *pk, const uint8_t *msg, uint32_t mlen, const u
             poly_write(RAM_B, tmp);
 #endif
             poly_write(RAM_A, zhat[j]);
-            poly_run(OP_PWM);
-            poly_acc(acc);                                     // acc += A[i][j] * zhat[j]
+            poly_run(OP_MAC | (j == LL - 1 ? MAC_LAST : 0));       // sum += A[i][j] * zhat[j]
             prof_poly += cycles() - tp;
         }
-        poly_write(RAM_A, acc);
         poly_run(OP_INTT);
         poly_read(RAM_A, acc);
 
@@ -318,20 +306,18 @@ static void a_to_ram_b(const uint8_t *rho, int s, int r)
     poly_write(RAM_B, acc);
 #endif
 }
-// out[i] = INTT(sum_j A[i][j] * v_hat[j]); A is generated on the fly
+// out[i] = INTT(sum_j A[i][j] * v_hat[j]); A is generated on the fly, and the sum stays in the accumulator
+// RAM of the polynomial unit (MAC), so only v_hat[j] goes in and the finished row comes out
 static void a_times(const uint8_t *rho, uint32_t v_hat[LL][256], uint32_t out[KK][256])
 {
     for (int i = 0; i < KK; i++) {
-        memset(out[i], 0, 256 * 4);
         for (int j = 0; j < LL; j++) {
             uint32_t te = cycles();
             a_to_ram_b(rho, j, i);
             prof_expand += cycles() - te;
             poly_write(RAM_A, v_hat[j]);
-            poly_run(OP_PWM);
-            poly_acc(out[i]);                                  // out[i] += A[i][j] * v_hat[j]
+            poly_run(OP_MAC | (j == 0 ? MAC_FIRST : 0) | (j == LL - 1 ? MAC_LAST : 0));
         }
-        poly_write(RAM_A, out[i]);
         poly_run(OP_INTT);
         poly_read(RAM_A, out[i]);
     }
