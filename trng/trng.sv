@@ -6,8 +6,8 @@
 //   STAT R: bit0 a word is ready, bit1 repetition count failure, bit2 adaptive proportion failure
 //   DATA R: the 32 raw samples (sample 0 in bit 0); reading takes the word, the next one starts
 module trng #(
-    parameter int RCT_C = 35,
-    parameter int APT_C = 748,
+    parameter int RCT_C = 41,
+    parameter int APT_C = 793,
     parameter int DIV   = 16
 ) (
     input  logic        clk,

@@ -7,6 +7,8 @@ from mldsa_ref import Q, N, ntt, intt, negacyclic_mul
 
 OP_NTT, OP_INTT, OP_PWM = 0, 1, 2
 RAM_A, RAM_B = 0, 1
+# pipelined: one butterfly or element per cycle, 5 cycles to drain the pipeline after each pass
+NTT_CYCLES, INTT_CYCLES, PWM_CYCLES = 8 * 133 + 1, 8 * 133 + 261 + 1, 261 + 1
 
 
 async def setup(dut):
@@ -68,10 +70,14 @@ def polys(rng, count):
 async def test_ntt(dut):
     """Forward NTT vs reference"""
     await setup(dut)
+    guard = [random.Random(21).randrange(Q) for _ in range(N)]
+    await load(dut, RAM_B, guard)
     for idx, p in enumerate(polys(random.Random(11), 6)):
         await load(dut, RAM_A, p)
         cyc = await run(dut, OP_NTT)
         check(f"NTT poly {idx}", await dump(dut), ntt(p))
+        assert cyc == NTT_CYCLES, f"NTT took {cyc} cycles, expected {NTT_CYCLES}"
+    check("RAM B after NTT", await dump(dut, RAM_B), guard)
     dut._log.info("NTT OK, %d cycles", cyc)
 
 
@@ -79,10 +85,14 @@ async def test_ntt(dut):
 async def test_intt(dut):
     """Inverse NTT vs reference"""
     await setup(dut)
+    guard = [random.Random(22).randrange(Q) for _ in range(N)]
+    await load(dut, RAM_B, guard)
     for idx, p in enumerate(polys(random.Random(12), 6)):
         await load(dut, RAM_A, p)
         cyc = await run(dut, OP_INTT)
         check(f"INTT poly {idx}", await dump(dut), intt(p))
+        assert cyc == INTT_CYCLES, f"INTT took {cyc} cycles, expected {INTT_CYCLES}"
+    check("RAM B after INTT", await dump(dut, RAM_B), guard)
     dut._log.info("INTT OK, %d cycles", cyc)
 
 
@@ -101,6 +111,7 @@ async def test_pwm(dut):
         cyc = await run(dut, OP_PWM)
         check(f"PWM {idx}", await dump(dut), [x * y % Q for x, y in zip(a, b)])
         check(f"RAM B {idx}", await dump(dut, RAM_B), b)
+        assert cyc == PWM_CYCLES, f"PWM took {cyc} cycles, expected {PWM_CYCLES}"
     dut._log.info("PWM OK, %d cycles", cyc)
 
 

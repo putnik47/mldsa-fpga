@@ -6,8 +6,8 @@
 //   RCT_C = 1 + ceil(20 / H),  APT_C = 1 + CRITBINOM(1024, 2^-H, 1 - 2^-20)   (trng/cutoffs.py)
 // A failure is sticky until clear: the firmware must not use samples after a failure.
 module trng_health #(
-    parameter int RCT_C = 35,           // H = 0.6 (assessed 0.66, trng/README.md)
-    parameter int APT_C = 748
+    parameter int RCT_C = 41,           // H = 0.5 (assessed 0.52 to 0.81, trng/README.md)
+    parameter int APT_C = 793
 ) (
     input  logic clk,
     input  logic rst,

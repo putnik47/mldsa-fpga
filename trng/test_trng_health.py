@@ -5,7 +5,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, ClockCycles
 
-RCT_C, APT_C, W = 35, 748, 1024
+RCT_C, APT_C, W = 41, 793, 1024
 
 
 async def setup(dut):

@@ -1,5 +1,6 @@
 // Forward NTT for ML-DSA (FIPS 204, Algorithm 41): n = 256, q = 8380417.
-// One Cooley-Tukey butterfly, not pipelined: 6 cycles per butterfly, 1024 butterflies.
+// One Cooley-Tukey butterfly, not pipelined: 6 cycles per butterfly, 1024 butterflies. This is the first,
+// stand-alone version, kept with its test (make in ntt/); the SoC uses the pipelined ntt/poly_arith.sv.
 // Coefficients live in a dual-port RAM; the external port works only while the core is idle.
 module ntt #(
     parameter string ZETA_FILE = "zetas.mem"

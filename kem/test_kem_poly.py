@@ -11,6 +11,10 @@ from kem_ref import Q, N, ntt, intt, multiply_ntts, negacyclic_mul
 
 OP_NTT, OP_INTT, OP_BCM = 0, 1, 2
 RAM_A, RAM_B = 0, 1
+# pipelined: one multiply per cycle, 6 cycles to drain after each pass; 7 layers + an element pass, or
+# 5 element passes over the pairs for BaseCaseMultiply
+NTT_CYCLES = INTT_CYCLES = 7 * 134 + 262 + 1
+BCM_CYCLES = 5 * 134 + 1
 
 
 async def setup(dut):
@@ -72,10 +76,14 @@ def polys(rng, count):
 async def test_ntt(dut):
     """NTT (FIPS 203 Algorithm 9) vs the model"""
     await setup(dut)
+    guard = [random.Random(31).randrange(Q) for _ in range(N)]
+    await load(dut, RAM_B, guard)
     for idx, p in enumerate(polys(random.Random(21), 6)):
         await load(dut, RAM_A, p)
         cyc = await run(dut, OP_NTT)
         check(f"NTT poly {idx}", await dump(dut), ntt(p))
+        assert cyc == NTT_CYCLES, f"NTT took {cyc} cycles, expected {NTT_CYCLES}"
+    check("RAM B after NTT", await dump(dut, RAM_B), guard)
     dut._log.info("NTT OK, %d cycles", cyc)
 
 
@@ -83,10 +91,14 @@ async def test_ntt(dut):
 async def test_intt(dut):
     """Inverse NTT (Algorithm 10) vs the model"""
     await setup(dut)
+    guard = [random.Random(32).randrange(Q) for _ in range(N)]
+    await load(dut, RAM_B, guard)
     for idx, p in enumerate(polys(random.Random(22), 6)):
         await load(dut, RAM_A, p)
         cyc = await run(dut, OP_INTT)
         check(f"INTT poly {idx}", await dump(dut), intt(p))
+        assert cyc == INTT_CYCLES, f"INTT took {cyc} cycles, expected {INTT_CYCLES}"
+    check("RAM B after INTT", await dump(dut, RAM_B), guard)
     dut._log.info("INTT OK, %d cycles", cyc)
 
 
@@ -107,6 +119,7 @@ async def test_bcm(dut):
         cyc = await run(dut, OP_BCM)
         check(f"BCM {idx}", await dump(dut), multiply_ntts(a, b))
         check(f"RAM B {idx}", await dump(dut, RAM_B), b)
+        assert cyc == BCM_CYCLES, f"BCM took {cyc} cycles, expected {BCM_CYCLES}"
     dut._log.info("BaseCaseMultiply OK, %d cycles", cyc)
 
 
