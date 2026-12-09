@@ -30,6 +30,9 @@ add_files -norecurse {
     ../trng/trng_src.sv
     ../trng/trng_health.sv
     ../trng/trng.sv
+    ../aes/aes_sbox.sv
+    ../aes/aes_core.sv
+    ../aes/ghash.sv
     ../soc/accel_dma.sv
     ../soc/mldsa_accel.sv
     ./rtl/board_core.v

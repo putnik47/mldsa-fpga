@@ -4,10 +4,10 @@
 //   'K' + 32-byte seed       KeyGen. Keeps the secret key in BRAM, prints "PK <hex>" (1312 bytes).
 //   'S' + u32 length + data  Sign the data (pure ML-DSA, empty context, deterministic: rnd = 0) with the
 //                            key from 'K'. The data goes to DDR3 first. Prints "SIG <hex>" (2420 bytes).
-//   'k'                      KeyGen with the seed from the on-chip entropy source (soc/trng_io.h); the seed
-//                            never leaves the chip. Prints "PK <hex>" like 'K'.
-//   's' + u32 length + data  Hedged signing (the FIPS 204 default): rnd is 32 fresh bytes from the entropy
-//                            source, so every signature of the same data differs. Otherwise like 'S'.
+//   'k'                      KeyGen with the seed from the board's CTR_DRBG (soc/rng_io.h), seeded by the
+//                            on-chip entropy source; the seed never leaves the chip. Prints "PK <hex>".
+//   's' + u32 length + data  Hedged signing (the FIPS 204 default): rnd is 32 fresh bytes from the DRBG,
+//                            so every signature of the same data differs. Otherwise like 'S'.
 // The host side of 'k' and 's': host/trng_sign.ps1.
 //   'T' + u32 length + file  NIST test: the case file from host/make_cases.py goes to DDR3, every case is
 //                            verified, one line per case, then "RESULT: PASS|FAIL <right>/<total>".
@@ -20,6 +20,7 @@
 #include "../../soc/fw_mldsa/mldsa44.h"
 #include "../../soc/shake_io.h"
 #include "../../soc/trng_io.h"
+#include "../../soc/aes_io.h"
 
 #ifndef UART_DIVIDER
 #define UART_DIVIDER 868          // 100 MHz / 115200; the simulation test bench uses a smaller value
@@ -80,12 +81,13 @@ static void ddr_copy(uint8_t *dst, uint32_t off, uint32_t n)
     }
 }
 
-// 32 bytes from the entropy source; prints an error and returns -1 if a health test failed
+// 32 bytes from the board's CTR_DRBG (soc/rng_io.h), seeded by the entropy source; prints an error and
+// returns -1 if the entropy source failed a health test while seeding
+#define RNG_PERSO "Arty A7-35T ML-DSA board"
+#include "../../soc/rng_io.h"
 static int entropy32(uint8_t *out)
 {
-    trng_on();
-    int e = trng_bytes(out, 32);
-    trng_off();
+    int e = rng_bytes(out, 32);
     if (e) uart_puts("ERROR: entropy source failed a health test\r\n");
     return e;
 }

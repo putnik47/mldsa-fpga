@@ -8,17 +8,26 @@
 //                              "KEY <hex>".
 //   'D' + c                    Decaps with the dk from 'G', prints "KEY <hex>". A ciphertext that does
 //                              not re-encrypt to itself gives the implicit-rejection key J(z || c).
-//   'g'                        KeyGen with d || z from the on-chip entropy source (soc/trng_io.h); the
-//                              seed never leaves the chip. Prints "EK <hex>" like 'G'.
+//   'g'                        KeyGen with d || z from the board's random bit generator: CTR_DRBG with
+//                              AES-256 (soc/aes_io.h), seeded from the on-chip entropy source
+//                              (soc/trng_io.h). The seed never leaves the chip. Prints "EK <hex>" like 'G'.
 //   'R' + u32 n                n raw bytes of the entropy source (n/4 words, before conditioning) for the
-//                              SP 800-90B assessment (host/trng_collect.ps1): collected into DDR3 first, so
+//                              SP 800-90B assessment (host/trng_board.ps1): collected into DDR3 first, so
 //                              the samples are consecutive, then "RAW <n> STAT <hex>" and n binary bytes.
+// Secure channel (host/channel_demo.ps1): ML-KEM to agree on a key, then AES-256-GCM with it.
+//   'X' + c                    Decaps with the dk from 'G' / 'g'; the shared secret becomes the channel key
+//                              and is not printed. Prints "CHANNEL".
+//   'M' + u32 n + data         Encrypt for the host: IV (12 bytes) from the DRBG, AAD "board to host",
+//                              prints "IV <hex>", "CT <hex>", "TAG <hex>".
+//   'm' + IV + u32 n + ct + tag  Decrypt from the host (AAD "host to board"): prints "PT <hex>", or
+//                              "ERROR: tag mismatch" and nothing of the plaintext.
 #include <stdint.h>
 #include "board.h"
 #include "../../soc/mldsa_regs.h"
 #include "../../soc/fw_mlkem/mlkem.h"
 #include "../../soc/shake_io.h"
 #include "../../soc/trng_io.h"
+#include "../../soc/aes_io.h"
 
 #ifndef UART_DIVIDER
 #define UART_DIVIDER 868          // 100 MHz / 115200
@@ -62,22 +71,85 @@ static void cmd_keygen(void)
     cycles_line("KEYGEN", dt);
 }
 
-static void cmd_keygen_trng(void)
+// ---------------- random bit generator: CTR_DRBG (AES-256) seeded by the entropy source ----------------
+#define RNG_PERSO "Arty A7-35T ML-KEM board"
+#include "../../soc/rng_io.h"
+
+static int random_bytes(uint8_t *out, uint32_t n)
+{
+    if (rng_bytes(out, n)) { uart_puts("ERROR: entropy source failed a health test\r\n"); return -1; }
+    return 0;
+}
+
+static void cmd_keygen_rng(void)
 {
     prof_sample = prof_poly = 0;
     uint32_t t0 = cycles();
-    trng_on();
-    int e = trng_bytes(seed, 64);
-    trng_off();
+    int first = !rng_ready;
+    if (random_bytes(seed, 64)) return;
     uint32_t t1 = cycles();
-    if (e) { uart_puts("ERROR: entropy source failed a health test\r\n"); return; }
     mlkem_keygen(seed, seed + 32, ek, dk);
     uint32_t dt = cycles() - t1;
     for (int i = 0; i < 64; i++) seed[i] = 0;
     have_key = 1;
     uart_puts("EK "); puthex_bytes(ek, MLKEM_EK_LEN); uart_puts("\r\n");
-    uart_puts("SEED cycles "); putdec(t1 - t0); uart_puts(" (64 bytes from the entropy source)\r\n");
+    uart_puts("SEED cycles "); putdec(t1 - t0);
+    uart_puts(first ? " (64 bytes from CTR_DRBG, including its instantiation from the entropy source)\r\n"
+                    : " (64 bytes from CTR_DRBG)\r\n");
     cycles_line("KEYGEN", dt);
+}
+
+// ---------------- secure channel: ML-KEM shared secret as the AES-256-GCM key ----------------
+static uint8_t chan_key[32];
+static int have_chan;
+static uint8_t msg[4096] __attribute__((aligned(4))), iv[12], tag[16];
+static const uint8_t aad_out[] = "board to host", aad_in[] = "host to board";
+
+static uint32_t get_u32(void)
+{
+    uint32_t n = 0;
+    for (int i = 0; i < 4; i++) n |= (uint32_t)uart_getc_block() << (8 * i);
+    return n;
+}
+
+static void cmd_channel(void)
+{
+    get_bytes(c, MLKEM_CT_LEN);
+    if (!have_key) { uart_puts("ERROR: no key, send G or g first\r\n"); return; }
+    mlkem_decaps(dk, c, chan_key);
+    have_chan = 1;
+    uart_puts("CHANNEL\r\n");
+}
+
+static void cmd_seal(void)
+{
+    uint32_t n = get_u32();
+    if (n > sizeof msg) { uart_puts("ERROR: length\r\n"); return; }
+    get_bytes(msg, n);
+    if (!have_chan) { uart_puts("ERROR: no channel, send X first\r\n"); return; }
+    if (random_bytes(iv, 12)) return;
+    uint32_t t0 = cycles();
+    aes_gcm(1, chan_key, iv, 12, aad_out, sizeof aad_out - 1, msg, n, msg, tag, 16);
+    uint32_t dt = cycles() - t0;
+    uart_puts("IV "); puthex_bytes(iv, 12); uart_puts("\r\nCT "); puthex_bytes(msg, n);
+    uart_puts("\r\nTAG "); puthex_bytes(tag, 16); uart_puts("\r\n");
+    uart_puts("GCM cycles "); putdec(dt); uart_puts("\r\n");
+}
+
+static void cmd_open(void)
+{
+    get_bytes(iv, 12);
+    uint32_t n = get_u32();
+    if (n > sizeof msg) { uart_puts("ERROR: length\r\n"); return; }
+    get_bytes(msg, n);
+    get_bytes(tag, 16);
+    if (!have_chan) { uart_puts("ERROR: no channel, send X first\r\n"); return; }
+    uint32_t t0 = cycles();
+    int r = aes_gcm(0, chan_key, iv, 12, aad_in, sizeof aad_in - 1, msg, n, msg, tag, 16);
+    uint32_t dt = cycles() - t0;
+    if (r) { uart_puts("ERROR: tag mismatch\r\n"); return; }
+    uart_puts("PT "); puthex_bytes(msg, n); uart_puts("\r\n");
+    uart_puts("GCM cycles "); putdec(dt); uart_puts("\r\n");
 }
 
 static void cmd_raw(void)
@@ -138,8 +210,11 @@ int main(void)
         if (cmd == 'G') cmd_keygen();
         else if (cmd == 'E') cmd_encaps();
         else if (cmd == 'D') cmd_decaps();
-        else if (cmd == 'g') cmd_keygen_trng();
+        else if (cmd == 'g') cmd_keygen_rng();
         else if (cmd == 'R') cmd_raw();
+        else if (cmd == 'X') cmd_channel();
+        else if (cmd == 'M') cmd_seal();
+        else if (cmd == 'm') cmd_open();
         else uart_puts("ERROR: unknown command\r\n");
         GPIO = 1;
     }

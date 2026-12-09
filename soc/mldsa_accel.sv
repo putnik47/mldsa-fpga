@@ -21,6 +21,13 @@
 //   0x20_0014  TRNG STAT   R: bit0 a word of 32 raw samples is ready, bit1 repetition count failure,
 //                          bit2 adaptive proportion failure (SP 800-90B 4.4; trng/trng.sv)
 //   0x20_0018  TRNG DATA   R: the 32 raw samples; reading takes the word
+//   0x20_0100  AES KEY0..7 W: the AES-256 key, 32 bytes as in memory (write only, never read back)
+//   0x20_0120  AES IN0..3  W: a 16-byte block as in memory; AES and GHASH take it when started
+//   0x20_0130  AES OUT0..3 R: the last AES-256 result
+//   0x20_0140  AES Y0..3   R: the GHASH accumulator
+//   0x20_0150  AES CTRL    W: bit0 encrypt IN, bit1 GHASH step Y = (Y xor IN) * H, bit2 Y = 0,
+//                             bit3 H = OUT (the hash subkey, after encrypting the zero block)
+//                          R: bit0 AES busy, bit1 GHASH busy (aes/aes_core.sv, aes/ghash.sv)
 //   0x30_0000  kem poly CTRL W: bit8 start, bits1:0 op (0 NTT, 1 INTT, 2 BaseCaseMultiply)
 //                            R: bit0 busy, bit1 done (sticky)
 //   0x30_0004  kem poly SEL  0 = RAM A, 1 = RAM B for the coefficient window
@@ -172,6 +179,28 @@ module mldsa_accel #(
         .clk, .rst, .en(t_en), .clear(t_clear), .take(t_take),
         .ready(t_ready), .data(t_data), .rct_fail(t_rct), .apt_fail(t_apt));
 
+    // ---------------- AES-256 and GHASH ----------------
+    // Registers hold blocks as memory does (byte 0 in bits [7:0] of word 0); the cores use FIPS 197 order
+    // (byte 0 in the top bits), so each word is byte-swapped on the way.
+    function automatic logic [31:0] bswap(input logic [31:0] w);
+        return {w[7:0], w[15:8], w[23:16], w[31:24]};
+    endfunction
+    logic [31:0]  a_key [8];
+    logic [31:0]  a_in  [4];
+    logic [255:0] a_key_v;
+    logic [127:0] a_in_v, a_out, a_h, g_y;
+    logic         a_start, a_busy, g_start, g_clear, g_busy;
+    always_comb begin
+        for (int j = 0; j < 8; j++) a_key_v[255 - 32 * j -: 32] = bswap(a_key[j]);
+        for (int j = 0; j < 4; j++) a_in_v[127 - 32 * j -: 32]  = bswap(a_in[j]);
+    end
+
+    aes_core u_aes (
+        .clk, .rst, .key(a_key_v), .din(a_in_v), .start(a_start), .busy(a_busy), .done(), .dout(a_out));
+
+    ghash u_ghash (
+        .clk, .rst, .h(a_h), .din(a_in_v), .start(g_start), .clear(g_clear), .busy(g_busy), .y(g_y));
+
     // ---------------- registers ----------------
     always_ff @(posedge clk) begin
         ready       <= 1'b0;
@@ -186,6 +215,9 @@ module mldsa_accel #(
         kc_start    <= 1'b0;
         t_clear     <= 1'b0;
         t_take      <= 1'b0;
+        a_start     <= 1'b0;
+        g_start     <= 1'b0;
+        g_clear     <= 1'b0;
         if (p_done) p_done_sticky <= 1'b1;
         if (k_done) k_done_sticky <= 1'b1;
 
@@ -236,7 +268,29 @@ module mldsa_accel #(
                     endcase
                     ready <= 1'b1;
                 end
-                2'd2: begin
+                2'd2: if (addr[8]) begin                     // AES
+                    case (addr[6:5])
+                        2'd0: if (is_write) a_key[addr[4:2]] <= wdata;
+                        2'd1: if (!addr[4]) begin
+                                  if (is_write) a_in[addr[3:2]] <= wdata;
+                              end else begin
+                                  rdata <= bswap(a_out[127 - 32 * addr[3:2] -: 32]);
+                              end
+                        2'd2: if (!addr[4]) begin
+                                  rdata <= bswap(g_y[127 - 32 * addr[3:2] -: 32]);
+                              end else begin
+                                  if (is_write) begin
+                                      a_start <= wdata[0];
+                                      g_start <= wdata[1];
+                                      g_clear <= wdata[2];
+                                      if (wdata[3]) a_h <= a_out;
+                                  end
+                                  rdata <= {30'b0, g_busy | g_start, a_busy | a_start};
+                              end
+                        default: ;
+                    endcase
+                    ready <= 1'b1;
+                end else begin
                     case (addr[4:2])
                         3'd4: begin
                             if (is_write) begin t_en <= wdata[0]; t_clear <= wdata[1]; end

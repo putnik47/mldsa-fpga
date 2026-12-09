@@ -2,7 +2,7 @@
 # Run from board/:  powershell -File host\trng_board.ps1 [-Bytes 125000] [-Port COM4] [-NoProgram]
 #   1. 'R': Bytes of raw samples (8 samples per byte, 1 000 000 by default, the minimum of SP 800-90B
 #      section 3.1.1) go to ..\trng\data\raw_board.bin for the entropy assessment (trng/assess.sh);
-#   2. 'g' twice: KeyGen with a seed from the entropy source, which never leaves the chip. The two keys must
+#   2. 'g' twice: KeyGen with a seed from the board's CTR_DRBG, seeded by the entropy source; the seed never leaves the chip. The two keys must
 #      differ, and each must work with OpenSSL 3.5: OpenSSL encapsulates to the board key, the board
 #      decapsulates to the same shared secret.
 param(
@@ -109,7 +109,7 @@ try {
     if (-not $okRaw) { $fails++ }
     Write-Host ("{0,-5} health tests during the collection (STAT 0x{1:x2}); ones {2:N4} of the samples; saved to trng\data\raw_board.bin" -f $(if ($okRaw) { "OK" } else { "FAIL" }), $stat, ($ones / (8.0 * $Bytes)))
 
-    # 2. KeyGen from on-chip entropy, checked with OpenSSL
+    # 2. KeyGen from the DRBG seeded by the on-chip entropy source, checked with OpenSSL
     Ossl genpkey -algorithm ML-KEM-768 -out (P "tmp.pem")
     Ossl pkey -in (P "tmp.pem") -pubout -outform DER -out (P "tmp.der")
     $tmp = [System.IO.File]::ReadAllBytes((P "tmp.der"))
@@ -126,7 +126,7 @@ try {
         $ok = Same (Field $out2 "KEY") ([System.IO.File]::ReadAllBytes((P "ssb.bin")))
         if (-not $ok) { $fails++ }
         $seedCyc = [regex]::Match($out, "SEED cycles (\d+)").Groups[1].Value
-        Write-Host ("{0,-5} key {1} from on-chip entropy (seed {2} cycles): OpenSSL encap -> board decap, same secret" -f $(if ($ok) { "OK" } else { "FAIL" }), $r, $seedCyc)
+        Write-Host ("{0,-5} key {1} from the DRBG (seed {2} cycles): OpenSSL encap -> board decap, same secret" -f $(if ($ok) { "OK" } else { "FAIL" }), $r, $seedCyc)
     }
     $okDiff = -not (Same $eks[0] $eks[1])
     if (-not $okDiff) { $fails++ }

@@ -1,11 +1,12 @@
 # make            -> firmware self-test (SHAKE, polynomial product), 16 KB RAM
 # make FW=mldsa   -> ML-DSA-44 KeyGen, Sign and Verify on NIST ACVP cases, 128 KB RAM
 # make FW=mlkem [K=2|3|4] -> ML-KEM-512/768/1024 KeyGen, Encaps, Decaps on NIST ACVP cases, 128 KB RAM
-# CPU=vex (with FW=mldsa or FW=mlkem) -> the same on the VexRiscv SoC (soc_vex.sv) instead of PicoRV32
+# make FW=aes     -> AES-256-GCM and CTR_DRBG on NIST cases, 128 KB RAM
+# CPU=vex (with FW=mldsa, FW=mlkem or FW=aes) -> the same on the VexRiscv SoC (soc_vex.sv) instead of PicoRV32
 SIM ?= verilator
 CPU ?= pico
 TOPLEVEL_LANG = verilog
-ACCEL_SOURCES = ../keccak/keccak_round.sv ../keccak/shake.sv ../keccak/rej_sampler.sv ../ntt/tdp_ram.sv ../ntt/poly_arith.sv ../kem/kem_poly.sv ../kem/kem_sampler.sv ../kem/kem_cbd.sv ../trng/trng_src.sv ../trng/trng_health.sv ../trng/trng.sv accel_dma.sv mldsa_accel.sv
+ACCEL_SOURCES = ../keccak/keccak_round.sv ../keccak/shake.sv ../keccak/rej_sampler.sv ../ntt/tdp_ram.sv ../ntt/poly_arith.sv ../kem/kem_poly.sv ../kem/kem_sampler.sv ../kem/kem_cbd.sv ../trng/trng_src.sv ../trng/trng_health.sv ../trng/trng.sv ../aes/aes_sbox.sv ../aes/aes_core.sv ../aes/ghash.sv accel_dma.sv mldsa_accel.sv
 ifeq ($(CPU),vex)
 VERILOG_SOURCES = third_party/vexriscv/VexRiscv.v $(ACCEL_SOURCES) soc_vex.sv
 COCOTB_TOPLEVEL = soc_vex
@@ -28,6 +29,9 @@ SIM_BUILD ?= sim_build
 override SIM_BUILD := $(SIM_BUILD)_k$(K)
 COCOTB_TEST_MODULES = test_mlkem
 EXTRA_ARGS += -GFIRMWARE='"fw_mlkem/$(FWP)_k$(K).hex"' -GMEM_WORDS=32768
+else ifeq ($(FW),aes)
+COCOTB_TEST_MODULES = test_aes
+EXTRA_ARGS += -GFIRMWARE='"fw_aes/$(FWP).hex"' -GMEM_WORDS=32768
 else
 COCOTB_TEST_MODULES = test_soc
 endif

@@ -14,7 +14,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "xvlog (Verilog)" }
     xvlog --nolog -sv "$root\..\keccak\keccak_round.sv" "$root\..\keccak\shake.sv" "$root\..\keccak\rej_sampler.sv" `
         "$root\..\ntt\tdp_ram.sv" "$root\..\ntt\poly_arith.sv" "$root\..\kem\kem_poly.sv" "$root\..\kem\kem_sampler.sv" `
-        "$root\..\kem\kem_cbd.sv" "$root\..\trng\trng_src.sv" "$root\..\trng\trng_health.sv" "$root\..\trng\trng.sv" "$root\..\soc\accel_dma.sv" "$root\..\soc\mldsa_accel.sv"
+        "$root\..\kem\kem_cbd.sv" "$root\..\trng\trng_src.sv" "$root\..\trng\trng_health.sv" "$root\..\trng\trng.sv" `
+        "$root\..\aes\aes_sbox.sv" "$root\..\aes\aes_core.sv" "$root\..\aes\ghash.sv" "$root\..\soc\accel_dma.sv" "$root\..\soc\mldsa_accel.sv"
     if ($LASTEXITCODE -ne 0) { throw "xvlog (SystemVerilog)" }
     xelab --nolog -O3 -timescale 1ps/1ps work.tb_board -s board_sim
     if ($LASTEXITCODE -ne 0) { throw "xelab" }

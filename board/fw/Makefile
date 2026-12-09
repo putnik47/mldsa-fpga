@@ -5,7 +5,7 @@
 #   make sim        app image for the simulation test bench (sim/): jump to 0x100 at address 0, fast UART
 RV      = riscv64-unknown-elf-
 VERIFY  = ../../soc/fw_mldsa/mldsa44.c
-DEPS    = board.h ../../soc/mldsa_regs.h ../../soc/shake_io.h ../../soc/trng_io.h ../../soc/fw_mldsa/mldsa44.h
+DEPS    = board.h ../../soc/mldsa_regs.h ../../soc/shake_io.h ../../soc/trng_io.h ../../soc/aes_io.h ../../soc/rng_io.h ../../soc/fw_mldsa/mldsa44.h
 BIN2HEX = python3 ../../soc/firmware/bin2hex.py
 WORDS   = 16384
 
@@ -24,7 +24,7 @@ app.bin: crt0.S main.c $(VERIFY) $(DEPS) link_app.ld
 
 # ML-KEM application (KeyGen / Encaps / Decaps over UART, host/kem_demo.ps1); K = 2, 3 or 4
 K ?= 3
-kem.bin: crt0.S kem_main.c ../../soc/fw_mlkem/mlkem.c ../../soc/fw_mlkem/mlkem.h board.h ../../soc/mldsa_regs.h ../../soc/shake_io.h ../../soc/trng_io.h link_app.ld Makefile
+kem.bin: crt0.S kem_main.c ../../soc/fw_mlkem/mlkem.c ../../soc/fw_mlkem/mlkem.h board.h ../../soc/mldsa_regs.h ../../soc/shake_io.h ../../soc/trng_io.h ../../soc/aes_io.h ../../soc/rng_io.h link_app.ld Makefile
 	$(RV)gcc -march=rv32im_zicsr -mabi=ilp32 -O2 -ffreestanding -nostdlib -Wall -DCPU_VEX -DMLKEM_K=$(K) -T link_app.ld crt0.S kem_main.c ../../soc/fw_mlkem/mlkem.c -o kem.elf
 	$(RV)objcopy -O binary kem.elf kem.bin
 	$(RV)size kem.elf

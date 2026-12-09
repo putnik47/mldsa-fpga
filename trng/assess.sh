@@ -4,7 +4,9 @@
 # Uses the NIST tool https://github.com/usnistgov/SP800-90B_EntropyAssessment, built in $EA (cloned and
 # built on the first run; needs g++, make, libbz2-dev, libdivsufsort-dev, libjsoncpp-dev, libmpfr-dev,
 # libgmp-dev, libssl-dev).
-#   bash trng/assess.sh [raw file]
+#   bash trng/assess.sh [raw file]          non-IID track (section 6.3): valid for any source
+#   IID=1 bash trng/assess.sh [raw file]    also the IID tests (section 5), whose 10 000 permutation rounds
+#                                           take a long time; output in data/iid.txt
 set -e
 cd "$(dirname "$0")"
 RAW=${1:-data/raw_board.bin}
@@ -21,6 +23,10 @@ open(sys.argv[2], 'wb').write(bytes((b >> i) & 1 for b in raw for i in range(8))
 print(f"{len(raw) * 8} samples, {sum(bin(b).count('1') for b in raw) / (len(raw) * 8):.4f} ones")
 EOF
 echo "=== non-IID track (SP 800-90B section 6.3) ==="
-"$EA/cpp/ea_non_iid" -v data/samples.bin 1 | tee data/non_iid.txt | grep -E "H_original|H_bitstring|min\(|Assessed"
-echo "=== IID tests (section 5) ==="
-"$EA/cpp/ea_iid" -v data/samples.bin 1 | tee data/iid.txt | grep -E "passed|failed|H_original|Assessed" | head -20
+"$EA/cpp/ea_non_iid" -v data/samples.bin 1 > data/non_iid.txt
+grep -E "Estimate = |H_original" data/non_iid.txt
+if [ -n "${IID:-}" ]; then
+    echo "=== IID tests (section 5) ==="
+    "$EA/cpp/ea_iid" -v data/samples.bin 1 > data/iid.txt     # no pipe into head: that would stop the tool
+    grep -vE "rounds" data/iid.txt | grep -E "IID|assum|passed|failed|Passed|Failed|H_original"
+fi
