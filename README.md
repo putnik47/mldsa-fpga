@@ -12,7 +12,7 @@ Status:
   The same hardware runs ML-KEM-512 and ML-KEM-1024 (a firmware build option); in simulation all three
   parameter sets match the NIST keyGen and encapDecap vectors byte for byte.
 - **ML-DSA-44 KeyGen, Sign and Verify run on the board.** Verify passes all 30 NIST ACVP sigVer vectors
-  (2.8 ms per valid signature on average). A document signed on the board (`board/host/demo/`) verifies in
+  (2.1 ms per valid signature on average). A document signed on the board (`board/host/demo/`) verifies in
   OpenSSL 3.5, and the board signature is byte for byte the deterministic signature OpenSSL makes from the
   same key seed.
 - **On-chip entropy source** with the SP 800-90B health tests in hardware and SHA3-256 conditioning: the
@@ -393,6 +393,49 @@ checks of the rejection loop. The simulation test compares SHAKE256 of the gener
 with the NIST values, so the full expected keys do not need to be in the firmware image.
 Sign cycles depend mostly on the number of attempts of the rejection loop (see the table above).
 
+### Where Sign spends its time
+
+`mldsa44_sign` keeps a cycle count per phase (`prof_sign`, the phases are in `mldsa44.h`), and the test
+firmware prints it for each sigGen case. The profile of the NIST case with 13 attempts (tcId 182) on
+VexRiscv showed that the CPU work on single coefficients, not the polynomial unit, took most of the time:
+
+| Phase, tcId 182 (13 attempts) | Cycles | Share | After the firmware step |
+|---|---|---|---|
+| HighBits(w) and w1Encode (CPU) | 1 366 K | 30 % | 410 K |
+| w = A * NTT(y): ExpandA, products, accumulation, INTT | 827 K | 18 % | 826 K |
+| z = y + c*s1, norm check, packing (CPU) | 622 K | 14 % | 359 K |
+| ExpandMask: SHAKE256 and the 18-bit unpacking | 561 K | 12 % | 364 K |
+| c*s1, c*s2, c*t0: products and INTT | 342 K | 8 % | 224 K |
+| r0 = LowBits(w - c*s2), norm check (CPU) | 258 K | 6 % | 178 K |
+| MakeHint and hint packing, last attempt only (CPU) | 200 K | 4 % | 67 K |
+| NTT(y), SampleInBall and NTT(c), H(mu &#124;&#124; w1), setup | 370 K | 8 % | 362 K |
+| **Total** | **4.54 M** | | **2.79 M** |
+
+Decompose (FIPS 204 Algorithm 36) took a remainder and a quotient by 2 gamma2 = 190 464, and VexRiscv
+divides in many cycles; HighBits runs on 1024 coefficients per attempt, LowBits on 1024 more, MakeHint
+twice on 1024 at the end. The packing went through a bit-by-bit helper. The firmware step:
+
+- **Decompose by a multiply and shifts** instead of `%` and `/` (as in the Dilithium reference code),
+  checked against Algorithm 36 for every r in [0, q). Verify uses it too, in UseHint.
+- **Packing and unpacking in groups**: four 6-bit values of w1 in three bytes, four 18-bit values of z and
+  of ExpandMask in nine bytes.
+
+Every NIST case still matches, on both CPUs and on the board, where the deterministic signature is still
+byte for byte the one OpenSSL makes:
+
+| VexRiscv, cycles | Before | Firmware step | |
+|---|---|---|---|
+| ML-DSA-44 Sign, 1 attempt (tcId 110) | 730 K | 452 K | -38 % |
+| ML-DSA-44 Sign, 13 attempts (tcId 182) | 4.54 M | 2.79 M | -39 % |
+| ML-DSA-44 Verify | 281 K | 207 K | -26 % |
+| On the board: Verify, average of the 30 NIST cases | 2.84 ms | 2.10 ms | |
+| On the board: Sign of `document.txt`, 1 attempt | 7.31 ms | 4.55 ms | |
+
+Each further attempt now costs about 195 K cycles, of which w = A * NTT(y) is the largest part (64 K: the
+16 products with their sampling and the accumulation in memory by DMA), then HighBits and w1Encode (32 K),
+ExpandMask (28 K) and the z check (28 K). A single-attempt signature also pays 120 K once for unpacking
+the secret key and the 12 NTTs of s1, s2 and t0.
+
 ## Signing a file on the board
 
 The ML-DSA board application takes three commands over the UART: `K` + 32-byte seed (KeyGen, the secret
@@ -409,9 +452,9 @@ powershell -File host\check_signature.ps1 -File host\demo\document.txt   # the s
 On VexRiscv:
 
 ```
-KEYGEN cycles 415909 (ExpandA 17951)
+KEYGEN cycles 416051 (ExpandA 17949)
 GOT 193 bytes, sum 0xb32712ba, DDR3 read back OK
-SIGN attempts 1, cycles 730990 (ExpandA 18048, H(tr||M') 4010)
+SIGN attempts 1, cycles 455079 (ExpandA 18009, H(tr||M') 3950)
 
 OK    public key from the board = Python KeyGen(seed)
 OK    Python Verify accepts the board signature
@@ -422,7 +465,7 @@ OK    openssl key from the same seed has the same public key
 OK    openssl deterministic signature = board signature, byte for byte
 ```
 
-KeyGen takes 4.2 ms, and a signature 7.3 ms with one attempt of the rejection loop and about 2.8 ms for
+KeyGen takes 4.2 ms, and a signature 4.6 ms with one attempt of the rejection loop and about 1.9 ms for
 each further attempt (the number of attempts depends on the key and the message). `board/host/demo/` has a document signed on the board (with the earlier
 PicoRV32 build), its signature and the public key, so anyone can check it:
 
@@ -436,10 +479,10 @@ signs hedged: rnd is 32 fresh bytes from the entropy source, so two signatures o
 above). OpenSSL cannot rebuild such a key, so `host/trng_sign.ps1` checks by verification:
 
 ```
-KEYGEN cycles 415543 (ExpandA 17951)
-hedged 1:      SIGN attempts 13, cycles 4131671 (ExpandA 234305, H(tr||M') 4009)
-hedged 2:      SIGN attempts 1, cycles 730285 (ExpandA 18051, H(tr||M') 3929)
-deterministic: SIGN attempts 6, cycles 2138017 (ExpandA 108048, H(tr||M') 3928)
+KEYGEN cycles 415929 (ExpandA 17949)
+hedged 1:      SIGN attempts 9, cycles 1934572 (ExpandA 162553, H(tr||M') 3948)
+hedged 2:      SIGN attempts 4, cycles 926034 (ExpandA 72173, H(tr||M') 3951)
+deterministic: SIGN attempts 4, cycles 1051428 (ExpandA 72213, H(tr||M') 3948)
 OK    openssl verifies hedged signature 1 with the board public key
 OK    openssl verifies hedged signature 2
 OK    the two hedged signatures of the same document differ
@@ -469,16 +512,17 @@ The 30 NIST ML-DSA cases (about 250 KB) do not fit in the BRAM, so they go to DD
 ```
 ML-DSA-44 on Arty A7-35T, VexRiscv + SHAKE / NTT / sampler accelerators
 GOT 260232 bytes, sum 0xe7e6c9c1, DDR3 read back OK
-tcId 9: rejected (expected), cycles 283017 (ExpandA 18928, H(pk)+H(tr||M') 6757, A*z 30812)
+tcId 9: rejected (expected), cycles 209069 (ExpandA 18996, H(pk)+H(tr||M') 6763, A*z 30896)
 ...
-tcId 120: accepted (expected), cycles 285703 (ExpandA 18948, H(pk)+H(tr||M') 9028, A*z 30812)
-valid signatures: average 284077 cycles = 2840 us at 100 MHz
+tcId 120: accepted (expected), cycles 212295 (ExpandA 19005, H(pk)+H(tr||M') 9054, A*z 30896)
+valid signatures: average 210457 cycles = 2104 us at 100 MHz
 RESULT: PASS 30/30
 ```
 
 Full log: `board/host/board_log.txt`. With PicoRV32 the same test took 14.8 ms per valid signature
 (the ACVP file has since been regenerated by NIST, so the case set is not exactly the same), 7.5 ms on
-VexRiscv before the DMA, and 3.8 ms before the pipelined polynomial unit.
+VexRiscv before the DMA, 3.8 ms before the pipelined polynomial unit and 2.8 ms before the faster
+Decompose in the firmware.
 
 The DMA halved the verify time. Before it, H(pk) and H(tr || M') took 170 K to 256 K cycles of a
 730 K to 816 K verify, because the CPU pushed the 1312-byte key and the message into SHAKE byte by byte;
@@ -543,8 +587,9 @@ is registered before the multiplier: without that register the ROM-to-DSP path f
 
 Still open:
 
-- **ML-DSA CPU work**: the bounded samplers (ExpandS, ExpandMask), Decompose, MakeHint and the packing run on
-  the CPU and are now the next candidates for hardware (not profiled in detail yet).
+- **ML-DSA Sign**: profiled (see "Where Sign spends its time"); after the firmware step the largest parts of
+  an attempt are w = A * NTT(y) with the accumulation in memory, HighBits and w1Encode, ExpandMask and the
+  z check, the candidates for hardware.
 - **The ML-KEM CPU work** (unpacking, compression, encoding, G and H) is now about 60 % of Encaps; the
   polynomial unit is about 26 %.
 - **The pipeline drains between NTT layers** (5 or 6 cycles each, about 4 % of an NTT), and the ML-KEM NTT

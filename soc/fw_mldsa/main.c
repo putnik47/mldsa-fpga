@@ -62,6 +62,11 @@ int main(void)
         puts_(", attempts "); putdec(att);
         puts_(", cycles "); putdec(dt); puts_(" (ExpandA "); putdec(prof_expand);
         puts_(", H(tr||M') "); putdec(prof_hash); puts_(")\n");
+        static const char *const spn[SP_N] = { "setup", "ExpandMask", "NTT(y)", "A*NTT(y)", "w1Encode",
+            "H(mu||w1)", "SampleInBall+NTT(c)", "c*s1,c*s2,c*t0", "z check+pack", "r0 check", "MakeHint" };
+        puts_("  sign profile:");
+        for (int p = 0; p < SP_N; p++) { puts_(" "); puts_(spn[p]); puts_(" "); putdec(prof_sign[p]); }
+        puts_("\n");
     }
 
     // round trip on our own key: KeyGen(seed of keyGen tcId 1), Sign a message, Verify it, Verify a changed one

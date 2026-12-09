@@ -20,6 +20,20 @@ int mldsa44_verify(const uint8_t *pk, const uint8_t *msg, uint32_t mlen, const u
 // cycles in ExpandA and in H(pk) / H(tr || M'), cycles of the A*z products in Verify, Sign attempts;
 // reset by the caller
 extern uint32_t prof_expand, prof_hash, prof_poly, prof_attempts;
+// Sign profile, cycles per phase summed over all attempts of the last mldsa44_sign call
+enum { SP_SETUP,   // unpack sk, NTT(s1), NTT(s2), NTT(t0), mu, rho''
+       SP_MASK,    // ExpandMask: SHAKE256 and the 18-bit unpacking (CPU)
+       SP_NTT_Y,   // NTT(y)
+       SP_AY,      // w = A * NTT(y): ExpandA, products, accumulation, INTT
+       SP_W1,      // HighBits(w) and w1Encode (CPU)
+       SP_HC,      // c~ = H(mu || w1)
+       SP_C,       // SampleInBall and NTT(c)
+       SP_CPOLY,   // c*s1, c*s2, c*t0: products and INTT
+       SP_Z,       // z = y + c*s1, norm check, packing (CPU)
+       SP_R0,      // w - c*s2, Decompose, norm check (CPU)
+       SP_HINT,    // MakeHint, norm check of c*t0, hint packing (CPU)
+       SP_N };
+extern uint32_t prof_sign[SP_N];
 // 1 if built with the rej_sampler block, 0 for the software rejection sampling
 extern const int mldsa_hw_sampler;
 
