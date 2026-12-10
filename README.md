@@ -16,6 +16,10 @@ Status:
   parameter set (1.7, 2.6 and 3.7 ms per valid signature on average). A document signed on the board
   (`board/host/demo/`) verifies in OpenSSL 3.5, and the board signature is byte for byte the deterministic
   signature OpenSSL makes from the same key seed, for all three parameter sets.
+- **Secure boot with ML-DSA-87**: the boot ROM in the bitstream starts an application only if it is
+  signed with the ML-DSA-87 key whose public half is in the ROM (signed with OpenSSL 3.5) and is not older
+  than the minimum version; the hardware write-protects the ROM. On the board it refuses a flipped bit, a
+  changed header, another key, a rollback and a bad header, and starts the signed image after a 5.4 ms check.
 - **On-chip entropy source** with the SP 800-90B health tests in hardware and SHA3-256 conditioning: the
   board makes ML-KEM and ML-DSA key pairs from seeds that never leave the chip, and signs with hedged
   ML-DSA (fresh randomness per signature, the FIPS 204 default). Assessed with the NIST SP 800-90B tool
@@ -50,11 +54,11 @@ Status:
 ```
 
 All accelerators sit behind one bus slave, `soc/mldsa_accel.sv`, and share the SHAKE core. The same
-module is used in the simulation SoCs and in the board SoC (`board/`), which adds a UART boot loader and DDR3.
+module is used in the simulation SoCs and in the board SoC (`board/`), which adds a secure boot ROM, a UART and DDR3.
 Its DMA engine is a second master on the RAM data port:
 
 ```
- VexRiscv --+-- BRAM 128 KB (boot loader + application)
+ VexRiscv --+-- BRAM 128 KB (secure boot ROM 24 KB, write-protected + application)
   RV32IM    +-- UART 115200 ------------------------- laptop: host/*.ps1, OpenSSL 3.5
   I$ / D$   +-- mldsa_accel (shake, poly_arith, rej_sampler, kem_poly, kem_sampler, kem_cbd, accel_dma)
             +-- ddr3_wb_bridge -- ddr3_arbiter -- MIG -- DDR3L 256 MB
@@ -79,10 +83,10 @@ Its DMA engine is a second master on the RAM data port:
 | DMA engine | `soc/accel_dma.sv` | Master on the RAM data port, used when the CPU leaves it free: memory into the SHAKE input; a polynomial into RAM A or B of `kem_poly` (two coefficients per word) or `poly_arith` (one per word) and back; memory += RAM A mod q to accumulate products |
 | Accelerator slave | `soc/mldsa_accel.sv` | All accelerators and their registers as one bus slave; register map in the file header and in `soc/mldsa_regs.h` |
 | SoC | `soc/soc.sv`, `soc/soc_vex.sv` | Simulation SoCs: PicoRV32 or VexRiscv, RAM in block RAM, console, `mldsa_accel` |
-| Board SoC | `board/rtl/` | Arty A7-35T: VexRiscv, 128 KB BRAM, UART boot loader, DDR3 through MIG with an arbiter, `mldsa_accel` |
+| Board SoC | `board/rtl/` | Arty A7-35T: VexRiscv, 128 KB BRAM with a write-protected boot ROM, UART, DDR3 through MIG with an arbiter, `mldsa_accel` |
 | ML-DSA firmware | `soc/fw_mldsa/` | ML-DSA KeyGen, Sign and Verify (FIPS 204 Algorithms 6, 7, 8) in C on the accelerators (`mldsa.c`, shared by the simulation and the board); parameter set (44, 65, 87) chosen at build time |
 | ML-KEM firmware | `soc/fw_mlkem/` | ML-KEM KeyGen, Encaps and Decaps (FIPS 203 Algorithms 16, 17, 18) and the key checks in C on the accelerators (`mlkem.c`, shared by the simulation and the board); parameter set chosen at build time |
-| Board firmware | `board/fw/` | Boot loader; ML-DSA application (KeyGen, sign a file, verify the NIST cases from DDR3); ML-KEM application (KeyGen, Encaps, Decaps over the UART) |
+| Board firmware | `board/fw/` | Secure boot ROM (ML-DSA-87 signature check of the application); ML-DSA application (KeyGen, sign a file, verify the NIST cases from DDR3); ML-KEM application (KeyGen, Encaps, Decaps over the UART) |
 | Self-test firmware | `soc/firmware/` | C code that drives the accelerators and checks the results itself |
 | Python models | `verify/mldsa.py`, `verify/mlkem.py` | ML-DSA and ML-KEM (all three parameter sets each) written from FIPS 204 / 203, checked against NIST ACVP and OpenSSL |
 
@@ -131,6 +135,7 @@ Every block is checked against an independent reference:
 | Arty A7-35T board + OpenSSL 3.5.7 | ML-DSA-44, 65 and 87: KeyGen and Sign of `board/host/demo/document.txt` on the board, checked with the Python model and OpenSSL (`board/host/check_signature.ps1 -Level`) | same key and signature as OpenSSL |
 | Arty A7-35T board + OpenSSL 3.5.7 | ML-KEM-768 (`board/host/kem_demo.ps1`), 3 keys: same key from the same seed, OpenSSL encap / board decap, board encap / OpenSSL decap, modified ciphertext; log in `board/host/kem_board_log.txt` | 12/12 checks |
 | Arty A7-35T board + OpenSSL 3.5.7 | Secure channel (`board/host/channel_demo.ps1`): ML-KEM-768 key agreement, AES-256-GCM messages both ways, a flipped bit and a wrong direction label rejected | 7/7 checks |
+| Arty A7-35T board + OpenSSL 3.5.7 | Secure boot (`board/host/secure_boot_demo.ps1`): 5 bad images refused (flipped bit, changed header, other key, rollback, bad header), the signed one started, the ROM unchanged after the application writes into it; log in `board/host/secure_boot_log.txt` | 7/7 checks |
 | Arty A7-35T board | Entropy source (`board/host/trng_board.ps1`): 1 000 000 raw samples without a health-test failure, keys from the DRBG work with OpenSSL; 58 collections in a row on a board that had been running for tens of minutes, at room temperature | PASS |
 
 Accelerator cycle counts, from start to done (the unit tests check them exactly):
@@ -558,11 +563,62 @@ OK    openssl rejects hedged signature 1 on the document with one bit changed
 These are demos, not a security token: the keys are in plain BRAM, and there is no protection against
 side-channel or fault attacks.
 
+## Secure boot
+
+The only program in the bitstream is a boot ROM (`board/fw/boot.c`, 24 KB at the start of the BRAM). It
+takes an application over the UART and starts it only if the application is signed with ML-DSA-87 by the
+key whose public half is built into the ROM, and if its version is not below the ROM's minimum:
+
+```
+image = header (magic, version, load address 0x6000, length) || application || ML-DSA-87 signature
+signature = ML-DSA-87.Sign(sk, header || application, context "mldsa-fpga secure boot")   (OpenSSL 3.5)
+```
+
+- **The ROM is write-protected in hardware** (`board_core.v`): writes to its 24 KB from the CPU and from
+  the DMA are dropped at the BRAM write port, so a running application cannot change the code or the
+  public key. The check is on the address the BRAM sees, so aliases above 128 KB are covered too.
+- **The image is checked where it runs.** It is received at 0x6000 and verified there, with Verify on
+  M' = prefix || application in place (`mldsa_verify_pre`), so nothing is copied after the check.
+- **The header is signed too**, so the version and the load address cannot be changed. A version below
+  `MIN_VERSION` is refused even with a valid signature (anti-rollback). A rejected image is erased, and
+  the ROM waits for the next one.
+- **Signing is standard**: `host/sign_image.py` signs with OpenSSL 3.5 (`pkeyutl -sign -pkeyopt
+  context-string:...`) and checks the signature with the Python model against the key in the ROM. The key
+  pair comes from `host/boot_keygen.py`: the public key goes into `fw/boot_key.h` and the bitstream, the
+  signing key stays on the computer that made it (`host/boot_keys/`, not in the repository), so a clone
+  makes its own key and bitstream. The board scripts sign every application on the way
+  (`host/boot_image.ps1`).
+
+The ROM holds only ML-DSA-87 Verify, the shared SHAKE / NTT / sampler drivers and the public key: 6.8 KB
+of code and constants (2.5 KB of it the key), 18 KB of variables above the largest image. Checking an
+18 KB application takes 540 K cycles (5.4 ms): the ROM is built for size (`-Os`), and H(tr || M') hashes
+the whole image. `host/secure_boot_demo.ps1` on the board:
+
+```
+secure boot: ML-DSA-87, key 0feffe06e1bbb9bb, minimum version 1
+OK    one bit of the application flipped after signing: REJECTED: signature
+OK    version in the header changed from 1 to 5: REJECTED: signature
+OK    signed with another ML-DSA-87 key: REJECTED: signature
+OK    correctly signed, version 0 (rollback): REJECTED: version below the minimum (rollback)
+OK    wrong magic in the header: REJECTED: bad header
+OK    correctly signed, version 1: VERIFIED ML-DSA-87: version 1, 18760 bytes, 540460 cycles
+OK    application writes 97 words into the ROM: SHAKE256 of the ROM before 6c662fc4a790e5b9, after 6c662fc4a790e5b9: ROM unchanged
+RESULT: PASS (7 checks)
+```
+
+Limits: the root of trust is the bitstream, and the bitstream itself is neither encrypted nor
+authenticated here: whoever can program the FPGA over JTAG can load another ROM. A product would use the
+7-series bitstream encryption and authentication (AES-256 and HMAC, key in eFUSE or battery-backed RAM)
+and disable JTAG. The minimum version is fixed in the ROM; a real anti-rollback counter needs one-time
+programmable memory. The signing key belongs in an HSM, not on a laptop. CNSA 2.0 names the stateful
+hash-based schemes LMS and XMSS for firmware signing; a stateless hash-based signature (SLH-DSA,
+FIPS 205) next to ML-DSA-87 is the next step here.
+
 ## Running on the Arty A7-35T
 
 `board/` holds a board SoC built from two of my earlier projects: the VexRiscv core, its Wishbone bus
 structure and the DDR3 bridge from [arty35t-vexriscv](https://github.com/putnik47/arty35t-vexriscv), and the
-UART boot loader and DDR3 arbiter from [arty35t-picorv32](https://github.com/putnik47/arty35t-picorv32),
+UART boot loader (since replaced by the secure boot ROM) and DDR3 arbiter from [arty35t-picorv32](https://github.com/putnik47/arty35t-picorv32),
 without Ethernet and with `mldsa_accel` added. The core (`board_core.v`) is separate from the clocking and
 the MIG IP (`board_top.v`), so the same core runs in xsim with a behavioural MIG model.
 
@@ -570,7 +626,7 @@ The 30 NIST ML-DSA cases (about 250 KB) do not fit in the BRAM, so they go to DD
 
 1. `host/make_cases.py` builds the case file from the ACVP JSON (M' for the external interface is built
    here) and checks every case with the Python model first.
-2. `host/run_board.ps1` programs the FPGA, sends the application to the boot loader, then the case file.
+2. `host/run_board.ps1` programs the FPGA, sends the signed application to the boot ROM, then the case file.
 3. The firmware stores the file in DDR3, reads it back for a checksum, copies each case to BRAM and
    verifies it, one line per case on the UART.
 
@@ -614,19 +670,19 @@ Arty A7-35T board SoC, full implementation with the MIG IP and the board constra
 
 | Design | LUT | FF | BRAM | DSP | Worst slack |
 |---|---|---|---|---|---|
-| Whole board | 14 838 (71 %) | 9 835 | 42.5 (85 %) | 8 | 0.34 ns |
-| of which VexRiscv | 1 925 | 1 278 | 5 | 4 | |
-| of which accelerators (ML-DSA, ML-KEM, DMA, TRNG, AES) | 8 266 | 4 067 | 5.5 | 4 | |
+| Whole board | 14 838 (71 %) | 9 835 | 42.5 (85 %) | 8 | 0.69 ns |
+| of which VexRiscv | 1 963 | 1 278 | 5 | 4 | |
+| of which accelerators (ML-DSA, ML-KEM, DMA, TRNG, AES) | 8 223 | 4 067 | 5.5 | 4 | |
 | of which SHAKE (shared) | 3 682 | 1 619 | 0 | 0 | |
-| of which ML-DSA polynomial unit (poly_arith, pipelined, with the accumulator) | 774 | 216 | 3.5 | 2 | |
-| of which ML-KEM only (kem_poly, kem_sampler, kem_cbd) | 1 024 | 290 | 2 | 2 | |
-| of which ML-KEM polynomial unit (kem_poly, pipelined) | 604 | 120 | 2 | 2 | |
-| of which DMA (accel_dma, ML-KEM and ML-DSA modes) | 575 | 180 | 0 | 0 | |
+| of which ML-DSA polynomial unit (poly_arith, pipelined, with the accumulator) | 776 | 216 | 3.5 | 2 | |
+| of which ML-KEM only (kem_poly, kem_sampler, kem_cbd) | 1 025 | 290 | 2 | 2 | |
+| of which ML-KEM polynomial unit (kem_poly, pipelined) | 605 | 120 | 2 | 2 | |
+| of which DMA (accel_dma, ML-KEM and ML-DSA modes) | 531 | 180 | 0 | 0 | |
 | of which entropy source with health tests (trng, fixed placement) | 174 | 79 | 0 | 0 | |
-| of which AES-256 core (aes_core) | 1 220 | 397 | 0 | 0 | |
+| of which AES-256 core (aes_core) | 1 218 | 397 | 0 | 0 | |
 | of which GHASH (ghash) | 636 | 518 | 0 | 0 | |
-| of which MIG DDR3 controller | 4 315 | 3 550 | 0 | 0 | |
-| Whole board minus the MIG (CPU, 128 KB BRAM, accelerators, DMA, TRNG, AES, UART, DDR3 bridge) | 10 523 | 6 285 | 42.5 | 8 | |
+| of which MIG DDR3 controller | 4 312 | 3 550 | 0 | 0 | |
+| Whole board minus the MIG (CPU, 128 KB BRAM, accelerators, DMA, TRNG, AES, UART, DDR3 bridge) | 10 526 | 6 285 | 42.5 | 8 | |
 
 The pipelined polynomial units cost 141 LUTs and 1.5 BRAM tiles (the scratch RAMs) on the whole board
 compared with the build before them (14 546 LUTs, 9 805 FFs, 24.5 BRAM, 9 DSP), and the worst slack
@@ -636,7 +692,9 @@ moves with the placement from build to build (0.38 to 0.64 ns in the builds sinc
 the ring oscillators added 41 LUTs: the logic next to the rings now sits in its own Pblock and is no
 longer merged with the logic around it (the trng row grew from 139 to 174 LUTs). The BRAM for ML-DSA-65
 and 87 (64 to 128 KB) took 16 BRAM tiles and almost no logic; the worst slack went from 0.54 to 0.34 ns, and
-the ring oscillators came out byte for byte the same as the reference again.
+the ring oscillators came out byte for byte the same as the reference again. The secure boot ROM lives in
+the same BRAM, and its write protection left the board at 14 838 LUTs (the numbers above are from that
+build, worst slack 0.69 ns; the rings again identical to the reference).
 
 Adding ML-KEM to an ML-DSA design costs about 1 000 LUTs (plus the DMA), because the SHAKE core, the largest block, is shared.
 The board numbers vary by several hundred LUTs between builds, mostly in SHAKE, whose code did not change:
@@ -687,7 +745,9 @@ Still open:
     about 25 % faster, ML-KEM 30 to 40 %.
 11. ~~ML-DSA-65 and ML-DSA-87.~~ Done: same hardware, a firmware build option, 30/30 NIST cases each on
     the board and the same signatures as OpenSSL.
-12. ML-DSA Sign: profile the CPU work (ExpandMask, Decompose, MakeHint, packing) and move the largest parts
+12. ~~Secure boot: the boot ROM checks an ML-DSA-87 signature of the application.~~ Done, with a
+    write-protected ROM and anti-rollback; SLH-DSA next to it is next.
+13. ML-DSA Sign: profile the CPU work (ExpandMask, Decompose, MakeHint, packing) and move the largest parts
     into hardware.
 
 ## Running
@@ -712,7 +772,8 @@ vivado -mode batch -source synth_shake.tcl           # from keccak/, out-of-cont
 Board (from `board/`; Vivado 2024.2 on Windows, firmware built with the same RISC-V gcc):
 
 ```
-make -C fw all sim                                   # boot loader, ML-DSA and ML-KEM applications, simulation image
+python host/boot_keygen.py                           # once: ML-DSA-87 key of the boot ROM (fw/boot_key.h)
+make -C fw all sim                                   # boot ROM, ML-DSA and ML-KEM applications, simulation image
 powershell -File sim\run_board_sim.ps1               # whole board SoC in xsim, 2 NIST cases
 vivado -mode batch -source create_project.tcl        # project and MIG IP
 vivado -mode batch -source build_bitstream.tcl       # bitstream, reports in reports/
@@ -725,6 +786,7 @@ powershell -File host\kem_demo.ps1 -Rounds 3         # ML-KEM-768 on the board a
 powershell -File host\trng_board.ps1                 # raw entropy samples, ML-KEM keys from on-chip entropy
 powershell -File host\trng_sign.ps1                  # ML-DSA key from on-chip entropy, hedged signatures
 powershell -File host\channel_demo.ps1               # ML-KEM-768 + AES-256-GCM channel with OpenSSL
+powershell -File host\secure_boot_demo.ps1           # secure boot: bad images refused, the signed one runs
 bash ../trng/assess.sh                               # SP 800-90B assessment of the samples (NIST tool)
 ```
 

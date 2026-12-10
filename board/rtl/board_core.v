@@ -9,7 +9,9 @@
 // PicoRV32; VexRiscv needs about 3x fewer cycles for ML-KEM and ML-DSA (soc/soc_vex.sv vs soc/soc.sv).
 //
 // Memory map (CPU clock 100 MHz). The core treats byte addresses with bit 31 set as uncached IO.
-//   0x0000_0000  BRAM 128 KB: 0x0000 UART boot loader, 0x0100 application, stack below 0x2_0000
+//   0x0000_0000  BRAM 128 KB: 0x0000 secure boot ROM (24 KB, fw/boot.c; writes from the CPU and the DMA
+//                are ignored, so not even an application can change the ROM or its public key),
+//                0x6000 application, stack below 0x2_0000
 //                (64 KB until ML-DSA-65 and 87, whose buffers need about 80 and 100 KB)
 //                (port A: iBus, port B: dBus)
 //   0x1000_0000  DDR3 256 MB, cached by the core (write-through D-cache), ddr3_wb_bridge -> ddr3_arbiter
@@ -23,7 +25,8 @@ module board_core #(
     parameter FIRMWARE_FILE = "firmware.hex",
     parameter ZETA_FILE     = "zetas.mem",
     parameter KEM_ZETA_FILE = "kem_zetas.mem",
-    parameter integer MEM_WORDS = 32768
+    parameter integer MEM_WORDS = 32768,
+    parameter integer ROM_WORDS = 6144    // 24 KB at the start of the BRAM, write-protected
 ) (
     input  wire         clk,              // CLK100MHZ
     output wire [3:0]   led,
@@ -114,7 +117,9 @@ module board_core #(
     wire dma_gnt   = dma_req && !d_ram_req;
     // one write port for both masters, so that synthesis still infers block RAM
     wire [AW-1:0] b_addr  = dma_gnt ? dma_addr[AW-1:0] : d_adr[AW-1:0];
-    wire [3:0]    b_we    = (d_ram_req && d_we) ? d_sel : {4{dma_gnt && dma_we}};
+    // the boot ROM is read-only: the address is the one the BRAM sees, so aliases above 128 KB are covered too
+    wire          b_rom   = b_addr < ROM_WORDS;
+    wire [3:0]    b_we    = b_rom ? 4'b0 : (d_ram_req && d_we) ? d_sel : {4{dma_gnt && dma_we}};
     wire [31:0]   b_wdata = dma_gnt ? dma_wdata : d_dat_w;
 
     always @(posedge clk) begin

@@ -42,3 +42,5 @@ board/host/kem/
 board/host/trng_sign/
 # SP 800-90B tool input (one sample per byte), made by trng/assess.sh
 trng/data/samples.bin
+board/host/boot_keys/
+board/fw/*.img

@@ -1,5 +1,5 @@
-# Start-up code for the boot loader (entered by reset) and the application (entered by a jump from the
-# boot loader, so sp has to be set here too). Stack top = end of the 128 KB BRAM.
+# Start-up code for the boot ROM (entered by reset) and the application (entered by a jump from the
+# boot ROM, so sp has to be set here too). Stack top = end of the 128 KB BRAM.
     .section .text.start
     .global _start
 _start:

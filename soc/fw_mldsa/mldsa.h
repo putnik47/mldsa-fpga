@@ -60,6 +60,9 @@ uint32_t mldsa_sign(const uint8_t *sk, const uint8_t *pre, uint32_t prelen, cons
 
 // Verify_internal: 1 = signature valid. msg is M' (for the external interface: 0x00 || len(ctx) || ctx || M).
 int mldsa_verify(const uint8_t *pk, const uint8_t *msg, uint32_t mlen, const uint8_t *sig);
+// the same on M' = pre || msg, so a message in place needs no copy (the secure boot ROM, board/fw/boot.c)
+int mldsa_verify_pre(const uint8_t *pk, const uint8_t *pre, uint32_t prelen, const uint8_t *msg, uint32_t mlen,
+                     const uint8_t *sig);
 
 // cycles in ExpandA and in H(pk) / H(tr || M'), cycles of the A*z products in Verify, Sign attempts;
 // reset by the caller

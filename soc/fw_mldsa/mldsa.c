@@ -192,7 +192,8 @@ static uint8_t  hint[KK][256], w1e[KK * W1_BYTES], tr[64], mu[64], ct2[CT_LEN];
 
 uint32_t prof_expand, prof_hash, prof_poly;   // cycles: ExpandA, H(pk) and H(tr||M'), A*z products
 
-int mldsa_verify(const uint8_t *pk, const uint8_t *msg, uint32_t mlen, const uint8_t *sig)
+int mldsa_verify_pre(const uint8_t *pk, const uint8_t *pre, uint32_t prelen, const uint8_t *msg, uint32_t mlen,
+                     const uint8_t *sig)
 {
     const uint8_t *rho = pk, *t1p = pk + 32;
     const uint8_t *ct = sig, *zp = sig + CT_LEN, *hp = sig + CT_LEN + LL * Z_BYTES;
@@ -226,7 +227,8 @@ int mldsa_verify(const uint8_t *pk, const uint8_t *msg, uint32_t mlen, const uin
     // tr = H(pk, 64), mu = H(tr || M', 64)
     uint32_t th = cycles();
     sh_start(SHAKE256); sh_absorb(pk, PK_LEN); sh_finish(); sh_read(tr, 64);
-    sh_start(SHAKE256); sh_absorb(tr, 64); sh_absorb(msg, mlen); sh_finish(); sh_read(mu, 64);
+    sh_start(SHAKE256); sh_absorb(tr, 64); if (prelen) sh_absorb(pre, prelen); sh_absorb(msg, mlen);
+    sh_finish(); sh_read(mu, 64);
     prof_hash += cycles() - th;
 
     // c = SampleInBall(c~), then NTT(c)
@@ -274,6 +276,11 @@ int mldsa_verify(const uint8_t *pk, const uint8_t *msg, uint32_t mlen, const uin
     for (int i = 0; i < CT_LEN; i++)
         if (ct2[i] != ct[i]) return 0;
     return 1;
+}
+
+int mldsa_verify(const uint8_t *pk, const uint8_t *msg, uint32_t mlen, const uint8_t *sig)
+{
+    return mldsa_verify_pre(pk, 0, 0, msg, mlen, sig);
 }
 
 const int mldsa_hw_sampler = HW_SAMPLER;

@@ -13,6 +13,8 @@
 // The host side of 'k' and 's': host/trng_sign.ps1.
 //   'T' + u32 length + file  NIST test: the case file from host/make_cases.py goes to DDR3, every case is
 //                            verified, one line per case, then "RESULT: PASS|FAIL <right>/<total>".
+//   'W'                      Write test of the secure boot ROM: writes into the ROM, then compares SHAKE256 of
+//                            the 24 KB before and after (read by the DMA, past the CPU cache): "ROM unchanged".
 // Case file: u32 number of cases, then per case u32 tcId, u32 expected (1 valid / 0 invalid),
 //   u32 mlen, pk (1312 B), sig (2420 B), M' (mlen B), each field zero-padded to 4 bytes.
 // All lengths are little-endian. Numbers in the replies are cycles of the 100 MHz CPU clock.
@@ -169,6 +171,25 @@ static void cmd_test(void)
     GPIO = right == ncases ? 0xF : 0x8;
 }
 
+// the boot ROM (board_core.v ROM_WORDS) must not change, whatever the application writes
+#define ROM_BYTES 0x6000u
+static void cmd_rom_write(void)
+{
+    uintptr_t a = 0;
+    __asm__ volatile ("" : "+r"(a));                     // address 0, hidden from the optimiser
+    volatile uint32_t *rom = (volatile uint32_t *)a;
+    uint8_t h0[32], h1[32];
+    mldsa_shake256((const uint8_t *)rom, ROM_BYTES, h0, 32);
+    for (uint32_t i = 0; i < ROM_BYTES / 4; i += 64) rom[i] = 0xDEADBEEFu;   // code, constants, public key
+    rom[ROM_BYTES / 4 - 1] = 0;
+    mldsa_shake256((const uint8_t *)rom, ROM_BYTES, h1, 32);
+    int same = 1;
+    for (int i = 0; i < 32; i++) same &= h0[i] == h1[i];
+    uart_puts("ROM write test: 97 words written, SHAKE256 of the ROM before "); puthex_bytes(h0, 8);
+    uart_puts(", after "); puthex_bytes(h1, 8);
+    uart_puts(same ? ": ROM unchanged\r\n" : ": ROM CHANGED\r\n");
+}
+
 int main(void)
 {
     UART_DIV = UART_DIVIDER;
@@ -182,6 +203,7 @@ int main(void)
         else if (c == 'S') cmd_sign(0);
         else if (c == 's') cmd_sign(1);
         else if (c == 'T') cmd_test();
+        else if (c == 'W') cmd_rom_write();
         else { uart_puts("ERROR: unknown command\r\n"); }
     }
 }

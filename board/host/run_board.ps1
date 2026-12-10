@@ -13,6 +13,7 @@ param(
     [switch]$NoProgram     # the board has just been reset by hand and printed BOOT in no other terminal
 )
 $ErrorActionPreference = "Stop"
+. "$PSScriptRoot\boot_image.ps1"
 $vivado = "C:\Xilinx\Vivado\2024.2\bin\vivado.bat"
 
 function Wait-For($sp, [string]$pattern, [int]$seconds, [ref]$seen) {
@@ -25,9 +26,8 @@ function Wait-For($sp, [string]$pattern, [int]$seconds, [ref]$seen) {
     if ($seen.Value -notmatch $pattern) { throw "no '$pattern' from the board within $seconds s" }
 }
 
-$app  = [System.IO.File]::ReadAllBytes($AppBin)
+$app  = Get-BootImage $AppBin                                # signed for the secure boot ROM
 $data = [System.IO.File]::ReadAllBytes($Cases)
-if ($app.Length -gt 0xFFFF) { throw "application is too large for the 16-bit length of the boot loader: $($app.Length) bytes" }
 
 $sp = New-Object System.IO.Ports.SerialPort $Port, 115200, ([System.IO.Ports.Parity]::None), 8, ([System.IO.Ports.StopBits]::One)
 $sp.ReadTimeout = 1000
@@ -45,10 +45,10 @@ try {
     Wait-For $sp "BOOT" 15 ([ref]$seen)
 
     # the UART receive register has no overrun protection: send only after BOOT / READY has been seen
-    $sp.Write([byte[]]@(($app.Length -band 0xFF), (($app.Length -shr 8) -band 0xFF)), 0, 2)
     $sp.Write($app, 0, $app.Length)
-    Write-Host "`n=== application sent: $($app.Length) bytes ==="
-    Wait-For $sp "READY" 15 ([ref]$seen)
+    Write-Host "`n=== signed application sent: $($app.Length) bytes ==="
+    Wait-For $sp "READY|REJECTED" 15 ([ref]$seen)
+    if ($seen -match "REJECTED") { throw "the boot ROM refused the application" }
 
     $len = $data.Length
     $sp.Write([byte[]]@([byte][char]'T'), 0, 1)                  # test command

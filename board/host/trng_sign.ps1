@@ -15,6 +15,7 @@ param(
     [switch]$NoProgram
 )
 $ErrorActionPreference = "Stop"
+. "$PSScriptRoot\boot_image.ps1"
 $vivado = "C:\Xilinx\Vivado\2024.2\bin\vivado.bat"
 $PK_LEN = 1312
 $dir = Join-Path (Get-Location) "host\trng_sign"
@@ -89,8 +90,7 @@ try {
     if (-not $NoProgram) {
         Write-Host "=== sending the application ==="
         Start-Sleep -Milliseconds 500
-        $app = [System.IO.File]::ReadAllBytes((Join-Path (Get-Location) $AppBin))
-        $sp.Write([byte[]]@(($app.Length -band 0xFF), (($app.Length -shr 8) -band 0xFF)), 0, 2)
+        $app = Get-BootImage $AppBin                           # signed for the secure boot ROM
         $sp.Write($app, 0, $app.Length)
     } else {
         $sp.Write([byte[]]@([byte][char]'?'), 0, 1)
