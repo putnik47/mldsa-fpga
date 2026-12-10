@@ -1,5 +1,6 @@
-# ML-DSA-44 (FIPS 204) in plain Python: KeyGen, Sign, Verify.
-# Written from the standard as the reference for the hardware/firmware Verify.
+# ML-DSA (FIPS 204) in plain Python: KeyGen, Sign, Verify for ML-DSA-44, 65 and 87.
+# Written from the standard as the reference for the hardware and firmware. The parameter set is module state:
+# set_level(44 | 65 | 87), ML-DSA-44 by default.
 # Algorithm numbers refer to FIPS 204 (August 2024).
 import hashlib
 import os
@@ -8,17 +9,30 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "ntt"))
 from mldsa_ref import Q, N, ntt, intt   # noqa: E402  (Algorithms 41, 42)
 
-# ML-DSA-44 parameters (Table 1)
 D = 13
-TAU = 39
-LAMBDA = 128
-GAMMA1 = 1 << 17
-GAMMA2 = (Q - 1) // 88
-K, L = 4, 4
-ETA = 2
-BETA = TAU * ETA
-OMEGA = 80
-CT_LEN = LAMBDA // 4            # c~ length in bytes
+# Table 1: (tau, lambda, gamma1, gamma2, k, l, eta, omega)
+PARAMS = {
+    44: (39, 128, 1 << 17, (Q - 1) // 88, 4, 4, 2, 80),
+    65: (49, 192, 1 << 19, (Q - 1) // 32, 6, 5, 4, 55),
+    87: (60, 256, 1 << 19, (Q - 1) // 32, 8, 7, 2, 75),
+}
+
+
+def set_level(level):
+    """Select ML-DSA-44, 65 or 87 for all functions of this module."""
+    global LEVEL, TAU, LAMBDA, GAMMA1, GAMMA2, K, L, ETA, BETA, OMEGA, CT_LEN, W1_MAX, Z_BYTES
+    LEVEL = level
+    TAU, LAMBDA, GAMMA1, GAMMA2, K, L, ETA, OMEGA = PARAMS[level]
+    BETA = TAU * ETA
+    CT_LEN = LAMBDA // 4                        # c~ length in bytes
+    W1_MAX = (Q - 1) // (2 * GAMMA2) - 1        # 43 or 15
+    Z_BYTES = N * (1 + (GAMMA1 - 1).bit_length()) // 8   # 576 or 640
+
+
+def sizes():
+    """(public key, secret key, signature) lengths in bytes for the current level."""
+    eb = N * (2 * ETA).bit_length() // 8
+    return (32 + K * N * T1_BITS // 8, 128 + (K + L) * eb + K * N * D // 8, CT_LEN + L * Z_BYTES + OMEGA + K)
 
 
 def H(data, n):                 # SHAKE256
@@ -97,7 +111,6 @@ def hint_bit_unpack(y):
 
 # ---------------- key and signature encoding (Algorithms 22-28) ----------------
 T1_BITS = bitlen(Q - 1) - D              # 10
-W1_MAX = (Q - 1) // (2 * GAMMA2) - 1      # 43
 
 
 def pk_encode(rho, t1):
@@ -128,9 +141,6 @@ def sk_decode(sk):
     nt = N * D // 8
     t0 = [bit_unpack(sk[off + i * nt: off + (i + 1) * nt], (1 << (D - 1)) - 1, 1 << (D - 1)) for i in range(K)]
     return rho, key, tr, s1, s2, t0
-
-
-Z_BYTES = N * (1 + bitlen(GAMMA1 - 1)) // 8   # 576
 
 
 def sig_encode(ct, z, h):
@@ -181,8 +191,12 @@ def rej_bounded_poly(seed):
     while len(a) < N:
         z = xof.read(1)[0]
         for b in (z & 15, z >> 4):
-            if b < 15 and len(a) < N:          # eta = 2
+            if len(a) == N:
+                break
+            if ETA == 2 and b < 15:
                 a.append((2 - b % 5) % Q)
+            elif ETA == 4 and b < 9:
+                a.append((4 - b) % Q)
     return a
 
 
@@ -356,19 +370,24 @@ def sign(sk, msg, ctx=b"", rnd=None):
 
 
 def verify(pk, msg, sig, ctx=b""):
-    if len(ctx) > 255 or len(sig) != CT_LEN + L * Z_BYTES + OMEGA + K:
+    if len(ctx) > 255 or len(sig) != sizes()[2]:
         return False
     return verify_internal(pk, _mprime(msg, ctx), sig)
 
 
+set_level(44)
+
 if __name__ == "__main__":
-    pk, sk = keygen(bytes(32))
-    assert (len(pk), len(sk)) == (1312, 2560), (len(pk), len(sk))
-    sig = sign(sk, b"abc", rnd=bytes(32))
-    assert len(sig) == 2420, len(sig)
-    assert verify(pk, b"abc", sig)
-    assert not verify(pk, b"abd", sig)
-    bad = bytearray(sig)
-    bad[100] ^= 1
-    assert not verify(pk, b"abc", bytes(bad))
-    print("ML-DSA-44 model: keygen/sign/verify round trip OK, sizes", len(pk), len(sk), len(sig))
+    SIZES = {44: (1312, 2560, 2420), 65: (1952, 4032, 3309), 87: (2592, 4896, 4627)}   # FIPS 204 Table 2
+    for lv in (44, 65, 87):
+        set_level(lv)
+        assert sizes() == SIZES[lv], (lv, sizes())
+        pk, sk = keygen(bytes(32))
+        sig = sign(sk, b"abc", rnd=bytes(32))
+        assert (len(pk), len(sk), len(sig)) == SIZES[lv], (lv, len(pk), len(sk), len(sig))
+        assert verify(pk, b"abc", sig)
+        assert not verify(pk, b"abd", sig)
+        bad = bytearray(sig)
+        bad[100] ^= 1
+        assert not verify(pk, b"abc", bytes(bad))
+        print(f"ML-DSA-{lv} model: keygen/sign/verify round trip OK, sizes", len(pk), len(sk), len(sig))

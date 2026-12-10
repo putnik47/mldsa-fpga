@@ -1,12 +1,13 @@
-// ML-DSA-44 (FIPS 204) KeyGen_internal, Sign_internal and Verify_internal (Algorithms 6, 7, 8) on PicoRV32
-// with the SHAKE, polynomial and sampler accelerators. The CPU does encoding and decoding, the small
+// ML-DSA-44, 65 and 87 (FIPS 204) KeyGen_internal, Sign_internal and Verify_internal (Algorithms 6, 7, 8)
+// on PicoRV32 or VexRiscv with the SHAKE, polynomial and sampler accelerators; the parameter set is
+// MLDSA_LEVEL (mldsa.h). The CPU does encoding and decoding, the small
 // samplers (SampleInBall, ExpandS, ExpandMask), rounding, hints and additions; the accelerators do all
 // hashing, the rejection sampling of A and all NTT / inverse NTT / pointwise products.
 // Shared by the simulation firmware (main.c) and the board firmware (board/fw/main.c).
 #include <stdint.h>
 #include "../mldsa_regs.h"
 #include "../shake_io.h"
-#include "mldsa44.h"
+#include "mldsa.h"
 
 // 1: ExpandA coefficients come from the rej_sampler block straight into poly RAM B
 // 0: the CPU does the rejection sampling and copies the polynomial (first version, for comparison)
@@ -20,19 +21,26 @@ enum { MAC_FIRST = 4, MAC_LAST = 8 };
 enum { RAM_A = 0, RAM_B = 1 };
 enum { SHAKE128 = 0, SHAKE256 = 1 };
 
-// ML-DSA-44 parameters
-#define Q       8380417u
-#define D       13
-#define TAU     39
-#define GAMMA1  (1 << 17)
-#define GAMMA2  95232
-#define BETA    78
-#define OMEGA   80
-#define KK      4
-#define LL      4
-#define CT_LEN  32
-#define PK_LEN  1312
-#define Z_BYTES 576
+// parameters of the selected set (mldsa.h)
+#define Q        8380417u
+#define D        13
+#define TAU      MLDSA_TAU
+#define ETA      MLDSA_ETA
+#define GAMMA1   (1 << MLDSA_G1_BITS)
+#define GAMMA2   MLDSA_GAMMA2
+#define BETA     (MLDSA_TAU * MLDSA_ETA)
+#define OMEGA    MLDSA_OMEGA
+#define KK       MLDSA_K
+#define LL       MLDSA_L
+#define CT_LEN   MLDSA_CT_LEN
+#define PK_LEN   MLDSA_PK_LEN
+#define Z_BITS   (MLDSA_G1_BITS + 1)
+#define Z_BYTES  MLDSA_Z_BYTES
+#define S_BITS   (ETA == 2 ? 3 : 4)
+#define S_BYTES  MLDSA_S_BYTES
+#define W1_BITS  (GAMMA2 == 95232 ? 6 : 4)
+#define W1_BYTES (32 * W1_BITS)
+#define W1_MAX   ((int)((Q - 1) / (2 * GAMMA2)) - 1)    // 43 or 15
 
 void *memset(void *d, int c, unsigned n) { uint8_t *p = d; while (n--) *p++ = c; return d; }
 void *memcpy(void *d, const void *s, unsigned n) { uint8_t *p = d; const uint8_t *q = s; while (n--) *p++ = *q++; return d; }
@@ -80,15 +88,20 @@ static uint32_t getbits(const uint8_t *p, uint32_t pos, int nb)
     return (w >> (pos & 7)) & ((1u << nb) - 1);
 }
 
-// Decompose (Algorithm 36) for gamma2 = (q - 1) / 88: r = r1 * 2 gamma2 + r0, returns r1, r in [0, q).
-// r1 = round(r / 2 gamma2) by a multiply and shifts instead of a division (as in the Dilithium reference
-// code); r1 = 44 becomes 0, and r0 is moved into (-q/2, q/2], which gives the r0 - 1 of the corner case
-// r - r0 = q - 1. Checked against Algorithm 36 with % and / for every r in [0, q).
+// Decompose (Algorithm 36): r = r1 * 2 gamma2 + r0, returns r1, r in [0, q). r1 = round(r / 2 gamma2) by a
+// multiply and shifts instead of a division (as in the Dilithium reference code); the top value of r1
+// (44 or 16) becomes 0, and r0 is moved into (-q/2, q/2], which gives the r0 - 1 of the corner case
+// r - r0 = q - 1. Both variants checked against Algorithm 36 with % and / for every r in [0, q).
 static inline uint32_t decompose(uint32_t r, int32_t *r0p)
 {
     int32_t r1 = (int32_t)(r + 127) >> 7;
+#if W1_BITS == 6                                        // gamma2 = (q - 1) / 88
     r1 = (r1 * 11275 + (1 << 23)) >> 24;
     r1 ^= ((43 - r1) >> 31) & r1;
+#else                                                   // gamma2 = (q - 1) / 32
+    r1 = (r1 * 1025 + (1 << 21)) >> 22;
+    r1 &= 15;
+#endif
     int32_t r0 = (int32_t)r - r1 * 2 * GAMMA2;
     r0 -= (((int32_t)(Q - 1) / 2 - r0) >> 31) & (int32_t)Q;
     *r0p = r0;
@@ -96,14 +109,19 @@ static inline uint32_t decompose(uint32_t r, int32_t *r0p)
 }
 static inline uint32_t high_bits(uint32_t r) { int32_t r0; return decompose(r, &r0); }
 
-// w1Encode of one polynomial: 6 bits per coefficient, four coefficients in three bytes
+// w1Encode of one polynomial: 6 bits per coefficient, four coefficients in three bytes, or 4 bits, two
+// coefficients in one byte
 static void w1_pack(uint8_t *out, const uint32_t *v)
 {
+#if W1_BITS == 6
     for (int k = 0; k < 256; k += 4, out += 3) {
         out[0] = v[k] | v[k + 1] << 6;
         out[1] = v[k + 1] >> 2 | v[k + 2] << 4;
         out[2] = v[k + 2] >> 4 | v[k + 3] << 2;
     }
+#else
+    for (int k = 0; k < 256; k += 2) *out++ = v[k] | v[k + 1] << 4;
+#endif
 }
 
 // UseHint (Algorithm 40); r in [0, q)
@@ -112,8 +130,8 @@ static uint32_t use_hint(int h, uint32_t r)
     int32_t r0;
     uint32_t r1 = decompose(r, &r0);
     if (!h) return r1;
-    if (r0 > 0) return r1 == 43 ? 0 : r1 + 1;
-    return r1 == 0 ? 43 : r1 - 1;
+    if (r0 > 0) return r1 == W1_MAX ? 0 : r1 + 1;
+    return r1 == 0 ? W1_MAX : r1 - 1;
 }
 
 // RejNTTPoly (Algorithm 30): one entry of A in the NTT domain from SHAKE128(rho || s || r)
@@ -170,11 +188,11 @@ static void sample_in_ball(const uint8_t *ct, uint32_t *c)
 
 // ---------------- Verify_internal (Algorithm 8) ----------------
 static uint32_t zhat[LL][256], chat[256], acc[256], tmp[256];   // also used by KeyGen and Sign
-static uint8_t  hint[KK][256], w1e[KK * 192], tr[64], mu[64], ct2[CT_LEN];
+static uint8_t  hint[KK][256], w1e[KK * W1_BYTES], tr[64], mu[64], ct2[CT_LEN];
 
 uint32_t prof_expand, prof_hash, prof_poly;   // cycles: ExpandA, H(pk) and H(tr||M'), A*z products
 
-int mldsa44_verify(const uint8_t *pk, const uint8_t *msg, uint32_t mlen, const uint8_t *sig)
+int mldsa_verify(const uint8_t *pk, const uint8_t *msg, uint32_t mlen, const uint8_t *sig)
 {
     const uint8_t *rho = pk, *t1p = pk + 32;
     const uint8_t *ct = sig, *zp = sig + CT_LEN, *hp = sig + CT_LEN + LL * Z_BYTES;
@@ -196,7 +214,7 @@ int mldsa44_verify(const uint8_t *pk, const uint8_t *msg, uint32_t mlen, const u
     // z: unpack, norm check ||z|| < gamma1 - beta, NTT
     for (int j = 0; j < LL; j++) {
         for (int k = 0; k < 256; k++) {
-            int32_t z = GAMMA1 - (int32_t)getbits(zp + Z_BYTES * j, 18 * k, 18);
+            int32_t z = GAMMA1 - (int32_t)getbits(zp + Z_BYTES * j, Z_BITS * k, Z_BITS);
             if (z >= GAMMA1 - BETA || z <= -(GAMMA1 - BETA)) return 0;
             tmp[k] = z < 0 ? (uint32_t)(z + (int32_t)Q) : (uint32_t)z;
         }
@@ -246,9 +264,9 @@ int mldsa44_verify(const uint8_t *pk, const uint8_t *msg, uint32_t mlen, const u
         poly_run(OP_INTT);
         poly_read(RAM_A, acc);
 
-        // w1 = UseHint(h, w'_approx), packed 6 bits per coefficient (w1Encode)
+        // w1 = UseHint(h, w'_approx), packed 6 or 4 bits per coefficient (w1Encode)
         for (int k = 0; k < 256; k++) acc[k] = use_hint(hint[i][k], acc[k]);
-        w1_pack(w1e + 192 * i, acc);
+        w1_pack(w1e + W1_BYTES * i, acc);
     }
 
     // c~' = H(mu || w1Encode(w1), lambda/4) and compare
@@ -261,11 +279,12 @@ int mldsa44_verify(const uint8_t *pk, const uint8_t *msg, uint32_t mlen, const u
 const int mldsa_hw_sampler = HW_SAMPLER;
 
 // ---------------- KeyGen and Sign ----------------
-#define SK_LEN  2560
+#define SK_LEN  MLDSA_SK_LEN
 #define S_OFF   128                     // s1 in sk, then s2, then t0
-#define T0_OFF  (S_OFF + (LL + KK) * 96)
+#define T0_OFF  (S_OFF + (LL + KK) * S_BYTES)
 
-static uint32_t s1h[LL][256], s2h[KK][256], t0h[KK][256], yv[LL][256], wv[KK][256];
+// yv holds y (l polynomials) in Sign and A * s1 (k polynomials) in KeyGen; k >= l in every parameter set
+static uint32_t s1h[LL][256], s2h[KK][256], t0h[KK][256], yv[KK][256], wv[KK][256];
 uint32_t prof_attempts;
 
 static inline int32_t center(uint32_t a) { return a > (Q - 1) / 2 ? (int32_t)a - (int32_t)Q : (int32_t)a; }
@@ -323,7 +342,7 @@ static void a_times(const uint8_t *rho, uint32_t v_hat[LL][256], uint32_t out[KK
     }
 }
 
-// RejBoundedPoly (Algorithm 31), eta = 2: coefficients in [-2, 2] mod q from SHAKE256(rho' || r)
+// RejBoundedPoly (Algorithm 31): coefficients in [-eta, eta] mod q from SHAKE256(rho' || r)
 static void rej_bounded_poly(const uint8_t *rho_p, uint32_t r, uint32_t *a)
 {
     uint8_t seed[66];
@@ -333,12 +352,17 @@ static void rej_bounded_poly(const uint8_t *rho_p, uint32_t r, uint32_t *a)
     sh_start(SHAKE256); sh_absorb(seed, 66); sh_finish();
     for (int j = 0; j < 256; ) {
         uint32_t z = sh_byte(), b0 = z & 15, b1 = z >> 4;
+#if ETA == 2
         if (b0 < 15) a[j++] = modq(2 - (int32_t)(b0 % 5));
         if (b1 < 15 && j < 256) a[j++] = modq(2 - (int32_t)(b1 % 5));
+#else
+        if (b0 < 9) a[j++] = modq(4 - (int32_t)b0);
+        if (b1 < 9 && j < 256) a[j++] = modq(4 - (int32_t)b1);
+#endif
     }
 }
 
-// one polynomial of ExpandMask (Algorithm 34): y = gamma1 - 18-bit value from SHAKE256(rho'' || kappa)
+// one polynomial of ExpandMask (Algorithm 34): y = gamma1 - 18- or 20-bit value from SHAKE256(rho'' || kappa)
 static void expand_mask_poly(const uint8_t *rho_pp, uint32_t kappa, uint32_t *y)
 {
     uint8_t seed[66], buf[Z_BYTES];
@@ -347,6 +371,14 @@ static void expand_mask_poly(const uint8_t *rho_pp, uint32_t kappa, uint32_t *y)
     seed[65] = kappa >> 8;
     sh_start(SHAKE256); sh_absorb(seed, 66); sh_finish(); sh_read(buf, Z_BYTES);
     const uint8_t *b = buf;
+#if Z_BITS == 20
+    for (int k = 0; k < 256; k += 2, b += 5) {          // BitUnpack, two 20-bit values in five bytes
+        uint32_t t0 = (b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16) & 0xFFFFF;
+        uint32_t t1 = (b[2] >> 4 | (uint32_t)b[3] << 4 | (uint32_t)b[4] << 12);
+        y[k]     = modq(GAMMA1 - (int32_t)t0);
+        y[k + 1] = modq(GAMMA1 - (int32_t)t1);
+    }
+#else
     for (int k = 0; k < 256; k += 4, b += 9) {          // BitUnpack, four 18-bit values in nine bytes
         uint32_t t0 = (b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16) & 0x3FFFF;
         uint32_t t1 = (b[2] >> 2 | (uint32_t)b[3] << 6 | (uint32_t)b[4] << 14) & 0x3FFFF;
@@ -357,10 +389,11 @@ static void expand_mask_poly(const uint8_t *rho_pp, uint32_t kappa, uint32_t *y)
         y[k + 2] = modq(GAMMA1 - (int32_t)t2);
         y[k + 3] = modq(GAMMA1 - (int32_t)t3);
     }
+#endif
 }
 
 // ML-DSA.KeyGen_internal (Algorithm 6)
-void mldsa44_keygen(const uint8_t *xi, uint8_t *pk, uint8_t *sk)
+void mldsa_keygen(const uint8_t *xi, uint8_t *pk, uint8_t *sk)
 {
     uint8_t seed[128], kl[2] = {KK, LL};
     sh_start(SHAKE256); sh_absorb(xi, 32); sh_absorb(kl, 2); sh_finish(); sh_read(seed, 128);
@@ -368,14 +401,15 @@ void mldsa44_keygen(const uint8_t *xi, uint8_t *pk, uint8_t *sk)
 
     memset(sk, 0, SK_LEN);
     memset(pk, 0, PK_LEN);
-    for (int j = 0; j < LL; j++) {                       // s1: pack 2 - c in 3 bits, keep NTT(s1)
+    for (int j = 0; j < LL; j++) {                       // s1: pack eta - c in 3 or 4 bits, keep NTT(s1)
         rej_bounded_poly(rho_p, j, tmp);
-        for (int k = 0; k < 256; k++) putbits(sk + S_OFF + 96 * j, 3 * k, 2 - center(tmp[k]), 3);
+        for (int k = 0; k < 256; k++) putbits(sk + S_OFF + S_BYTES * j, S_BITS * k, ETA - center(tmp[k]), S_BITS);
         ntt_of(tmp, zhat[j]);
     }
     for (int i = 0; i < KK; i++) {                       // s2
         rej_bounded_poly(rho_p, LL + i, wv[i]);
-        for (int k = 0; k < 256; k++) putbits(sk + S_OFF + 96 * (LL + i), 3 * k, 2 - center(wv[i][k]), 3);
+        for (int k = 0; k < 256; k++)
+            putbits(sk + S_OFF + S_BYTES * (LL + i), S_BITS * k, ETA - center(wv[i][k]), S_BITS);
     }
     a_times(rho, zhat, yv);                              // t = A * s1 + s2 (yv holds A * s1)
     for (int i = 0; i < KK; i++)
@@ -392,15 +426,15 @@ void mldsa44_keygen(const uint8_t *xi, uint8_t *pk, uint8_t *sk)
     sh_start(SHAKE256); sh_absorb(pk, PK_LEN); sh_finish(); sh_read(sk + 64, 64);   // tr = H(pk)
 }
 
-// Sign profile: cycles per phase, summed over all attempts (SP_* in mldsa44.h). The time since the last mark
+// Sign profile: cycles per phase, summed over all attempts (SP_* in mldsa.h). The time since the last mark
 // goes to phase n; reading the counter costs a few cycles.
 uint32_t prof_sign[SP_N];
 static uint32_t sp_t;
 #define SP_MARK(n) do { uint32_t t_ = cycles(); prof_sign[n] += t_ - sp_t; sp_t = t_; } while (0)
 
 // ML-DSA.Sign_internal (Algorithm 7) with M' = pre || msg; returns the number of attempts
-uint32_t mldsa44_sign(const uint8_t *sk, const uint8_t *pre, uint32_t prelen, const uint8_t *msg, uint32_t mlen,
-                      const uint8_t *rnd, uint8_t *sig)
+uint32_t mldsa_sign(const uint8_t *sk, const uint8_t *pre, uint32_t prelen, const uint8_t *msg, uint32_t mlen,
+                    const uint8_t *rnd, uint8_t *sig)
 {
     const uint8_t *rho = sk, *key = sk + 32, *trp = sk + 64;
     uint8_t rho_pp[64];
@@ -408,11 +442,12 @@ uint32_t mldsa44_sign(const uint8_t *sk, const uint8_t *pre, uint32_t prelen, co
     memset(prof_sign, 0, sizeof prof_sign);
     sp_t = cycles();
     for (int j = 0; j < LL; j++) {                       // NTT(s1), NTT(s2), NTT(t0)
-        for (int k = 0; k < 256; k++) tmp[k] = modq(2 - (int32_t)getbits(sk + S_OFF + 96 * j, 3 * k, 3));
+        for (int k = 0; k < 256; k++) tmp[k] = modq(ETA - (int32_t)getbits(sk + S_OFF + S_BYTES * j, S_BITS * k, S_BITS));
         ntt_of(tmp, s1h[j]);
     }
     for (int i = 0; i < KK; i++) {
-        for (int k = 0; k < 256; k++) tmp[k] = modq(2 - (int32_t)getbits(sk + S_OFF + 96 * (LL + i), 3 * k, 3));
+        for (int k = 0; k < 256; k++)
+            tmp[k] = modq(ETA - (int32_t)getbits(sk + S_OFF + S_BYTES * (LL + i), S_BITS * k, S_BITS));
         ntt_of(tmp, s2h[i]);
         for (int k = 0; k < 256; k++) tmp[k] = modq(4096 - (int32_t)getbits(sk + T0_OFF + 416 * i, 13 * k, 13));
         ntt_of(tmp, t0h[i]);
@@ -437,7 +472,7 @@ uint32_t mldsa44_sign(const uint8_t *sk, const uint8_t *pre, uint32_t prelen, co
 
         for (int i = 0; i < KK; i++) {                   // c~ = H(mu || w1Encode(HighBits(w)))
             for (int k = 0; k < 256; k++) tmp[k] = high_bits(wv[i][k]);
-            w1_pack(w1e + 192 * i, tmp);
+            w1_pack(w1e + W1_BYTES * i, tmp);
         }
         SP_MARK(SP_W1);
         sh_start(SHAKE256); sh_absorb(mu, 64); sh_absorb(w1e, sizeof w1e); sh_finish(); sh_read(ct, CT_LEN);
@@ -456,14 +491,21 @@ uint32_t mldsa44_sign(const uint8_t *sk, const uint8_t *pre, uint32_t prelen, co
                 if (absv(z) >= GAMMA1 - BETA) { ok = 0; break; }
                 tmp[k] = GAMMA1 - z;
             }
-            if (ok) {                                    // BitPack, four 18-bit values in nine bytes
+            if (ok) {
                 uint8_t *b = zp + Z_BYTES * j;
+#if Z_BITS == 20
+                for (int k = 0; k < 256; k += 2, b += 5) {   // BitPack, two 20-bit values in five bytes
+                    uint32_t t0 = tmp[k], t1 = tmp[k + 1];
+                    b[0] = t0;  b[1] = t0 >> 8;  b[2] = t0 >> 16 | t1 << 4;  b[3] = t1 >> 4;  b[4] = t1 >> 12;
+                }
+#else                                                    // BitPack, four 18-bit values in nine bytes
                 for (int k = 0; k < 256; k += 4, b += 9) {
                     uint32_t t0 = tmp[k], t1 = tmp[k + 1], t2 = tmp[k + 2], t3 = tmp[k + 3];
                     b[0] = t0;       b[1] = t0 >> 8;  b[2] = t0 >> 16 | t1 << 2;
                     b[3] = t1 >> 6;  b[4] = t1 >> 14 | t2 << 4;  b[5] = t2 >> 4;
                     b[6] = t2 >> 12 | t3 << 6;  b[7] = t3 >> 2;  b[8] = t3 >> 10;
                 }
+#endif
             }
             SP_MARK(SP_Z);
         }

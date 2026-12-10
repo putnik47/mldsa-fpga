@@ -1,14 +1,14 @@
-# cocotb: run the ML-DSA-44 test firmware (KeyGen, Sign, Verify); exit code = number of wrong results
+# cocotb: run the ML-DSA-44/65/87 test firmware (KeyGen, Sign, Verify); exit code = number of wrong results
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, ClockCycles, First, Timer
 
-MAX_NS = 1_000_000_000  # 100M cycles at 100 MHz
+MAX_NS = 4_000_000_000  # 400M cycles at 100 MHz (ML-DSA-87 on PicoRV32)
 
 
 @cocotb.test()
 async def test_mldsa(dut):
-    """ML-DSA-44 firmware on NIST ACVP cases: KeyGen and Sign must match NIST byte for byte, Verify must accept or reject as NIST expects"""
+    """ML-DSA firmware on NIST ACVP cases: KeyGen and Sign must match NIST byte for byte, Verify must accept or reject as NIST expects"""
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
     dut.rst.value = 1
     await ClockCycles(dut.clk, 5)

@@ -1,22 +1,28 @@
-# Sign a file with ML-DSA-44 on the Arty A7-35T.
-# Run from board/:  powershell -File host\sign.ps1 -File <document> [-Port COM4] [-NoProgram]
+# Sign a file with ML-DSA-44 (or -Level 65 / 87) on the Arty A7-35T.
+# Run from board/:  powershell -File host\sign.ps1 -File <document> [-Level 44|65|87] [-Port COM4] [-NoProgram]
 #   1. programs the FPGA and sends the application (skip with -NoProgram if the application already runs)
 #   2. KeyGen on the board from the seed in host\keys\seed.bin (32 random bytes, made on the first run)
 #      -> host\keys\pk.bin
 #   3. sends the document, the board signs it (pure ML-DSA, empty context, deterministic)
-#      -> <document>.sig (2420 bytes)
+#      -> <document>.sig (2420, 3309 or 4627 bytes); with -Level 65 / 87: <document>.sig65 / .sig87
 # Check the result with host/check_signature.sh (Python model and OpenSSL 3.5).
 # The seed is made on the laptop, so in this demo the secret key is not only on the board.
 param(
     [Parameter(Mandatory = $true)][string]$File,
+    [ValidateSet(44, 65, 87)][int]$Level = 44,
     [string]$Port    = "COM4",
     [string]$BitFile = "build\board_top.bit",
-    [string]$AppBin  = "fw\app.bin",
+    [string]$AppBin  = $(if ($Level -eq 44) { "fw\app.bin" } else { "fw\app_$Level.bin" }),
     [switch]$NoProgram
 )
 $ErrorActionPreference = "Stop"
 $vivado = "C:\Xilinx\Vivado\2024.2\bin\vivado.bat"
 $keys = "host\keys"
+# FIPS 204 Table 2; ML-DSA-44 keeps the file names of the first version
+$PK_LEN  = @{ 44 = 1312; 65 = 1952; 87 = 2592 }[$Level]
+$SIG_LEN = @{ 44 = 2420; 65 = 3309; 87 = 4627 }[$Level]
+$PK_FILE = $(if ($Level -eq 44) { "pk.bin" } else { "pk_$Level.bin" })
+$SIG_EXT = $(if ($Level -eq 44) { ".sig" } else { ".sig$Level" })
 New-Item -ItemType Directory -Force $keys | Out-Null
 
 function Wait-For($sp, [string]$pattern, [int]$seconds, [ref]$seen) {
@@ -75,12 +81,12 @@ try {
     $sp.Write($seed, 0, 32)
     Wait-For $sp "KEYGEN cycles \d+.*\r\n" 15 ([ref]$seen)
     $pkHex = [regex]::Match($seen, "PK ([0-9a-f]+)").Groups[1].Value
-    if ($pkHex.Length -ne 2624) { throw "public key has $($pkHex.Length / 2) bytes" }
-    $pk = [byte[]]::new(1312)
-    for ($i = 0; $i -lt 1312; $i++) { $pk[$i] = [Convert]::ToByte($pkHex.Substring(2 * $i, 2), 16) }
-    [System.IO.File]::WriteAllBytes((Join-Path (Get-Location) "$keys\pk.bin"), $pk)
+    if ($pkHex.Length -ne 2 * $PK_LEN) { throw "public key has $($pkHex.Length / 2) bytes" }
+    $pk = [byte[]]::new($PK_LEN)
+    for ($i = 0; $i -lt $PK_LEN; $i++) { $pk[$i] = [Convert]::ToByte($pkHex.Substring(2 * $i, 2), 16) }
+    [System.IO.File]::WriteAllBytes((Join-Path (Get-Location) "$keys\$PK_FILE"), $pk)
     Write-Host ([regex]::Match($seen, "KEYGEN[^\r]*").Value)
-    Write-Host "public key: $keys\pk.bin"
+    Write-Host "public key: $keys\$PK_FILE"
 
     Write-Host "=== signing $File ($($data.Length) bytes) on the board ==="
     $seen = ""
@@ -90,13 +96,13 @@ try {
     Wait-For $sp "SIGN attempts.*\r\n" 120 ([ref]$seen)
     Write-Host ([regex]::Match($seen, "GOT[^\r]*").Value)
     $sigHex = [regex]::Match($seen, "SIG ([0-9a-f]+)").Groups[1].Value
-    if ($sigHex.Length -ne 4840) { throw "signature has $($sigHex.Length / 2) bytes" }
-    $sig = [byte[]]::new(2420)
-    for ($i = 0; $i -lt 2420; $i++) { $sig[$i] = [Convert]::ToByte($sigHex.Substring(2 * $i, 2), 16) }
-    $sigFile = (Resolve-Path $File).Path + ".sig"
+    if ($sigHex.Length -ne 2 * $SIG_LEN) { throw "signature has $($sigHex.Length / 2) bytes" }
+    $sig = [byte[]]::new($SIG_LEN)
+    for ($i = 0; $i -lt $SIG_LEN; $i++) { $sig[$i] = [Convert]::ToByte($sigHex.Substring(2 * $i, 2), 16) }
+    $sigFile = (Resolve-Path $File).Path + $SIG_EXT
     [System.IO.File]::WriteAllBytes($sigFile, $sig)
     Write-Host ([regex]::Match($seen, "SIGN attempts[^\r]*").Value)
-    Write-Host "signature: $File.sig"
+    Write-Host "signature: $File$SIG_EXT"
 } finally {
     $sp.Close()
 }

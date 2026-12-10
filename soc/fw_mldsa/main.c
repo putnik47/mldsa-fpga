@@ -1,12 +1,14 @@
-// ML-DSA-44 test firmware for the simulation SoC: NIST ACVP cases from vectors.h.
+// ML-DSA test firmware for the simulation SoC (MLDSA_LEVEL = 44, 65 or 87): NIST ACVP cases from vectors_<level>.h.
 //   KeyGen: seed -> pk, sk; SHAKE256 of both must equal the NIST values
 //   Sign:   sk, M', rnd -> signature; SHAKE256 must equal the NIST value; the signature must also verify
 //   Verify: sigVer cases must be accepted or rejected as NIST expects
 // Ends the simulation with exit code = number of wrong results.
 #include <stdint.h>
 #include "../mldsa_regs.h"
-#include "mldsa44.h"
-#include "vectors.h"
+#include "mldsa.h"
+#define VEC_(l) MLDSA_STR(vectors_##l.h)
+#define VEC(l)  VEC_(l)
+#include VEC(MLDSA_LEVEL)
 
 #define CON CON_ADDR
 
@@ -26,21 +28,21 @@ static int same32(const uint8_t *a, const uint8_t *b)
     return d == 0;
 }
 
-static uint8_t pk[MLDSA44_PK_LEN], sk[MLDSA44_SK_LEN], sig[MLDSA44_SIG_LEN], mp[512], h[32], h2[32];
+static uint8_t pk[MLDSA_PK_LEN], sk[MLDSA_SK_LEN], sig[MLDSA_SIG_LEN], mp[512], h[32], h2[32];
 
 int main(void)
 {
     int fails = 0;
-    puts_(mldsa_hw_sampler ? "ML-DSA-44 on " CPU_NAME ", NIST ACVP cases, ExpandA in rej_sampler\n"
-                           : "ML-DSA-44 on " CPU_NAME ", NIST ACVP cases, ExpandA in software\n");
+    puts_(mldsa_hw_sampler ? MLDSA_NAME " on " CPU_NAME ", NIST ACVP cases, ExpandA in rej_sampler\n"
+                           : MLDSA_NAME " on " CPU_NAME ", NIST ACVP cases, ExpandA in software\n");
 
     for (int n = 0; n < NKG; n++) {
         prof_expand = 0;
         uint32_t t0 = cycles();
-        mldsa44_keygen(KG[n].seed, pk, sk);
+        mldsa_keygen(KG[n].seed, pk, sk);
         uint32_t dt = cycles() - t0;
-        mldsa_shake256(pk, MLDSA44_PK_LEN, h, 32);
-        mldsa_shake256(sk, MLDSA44_SK_LEN, h2, 32);
+        mldsa_shake256(pk, MLDSA_PK_LEN, h, 32);
+        mldsa_shake256(sk, MLDSA_SK_LEN, h2, 32);
         int pass = same32(h, KG[n].hpk) && same32(h2, KG[n].hsk);
         fails += !pass;
         puts_("keyGen tcId "); putdec(KG[n].tc);
@@ -52,9 +54,9 @@ int main(void)
         const struct sgcase *c = &SG[n];
         prof_expand = prof_hash = 0;
         uint32_t t0 = cycles();
-        uint32_t att = mldsa44_sign(c->sk, c->pre, c->prelen, c->msg, c->mlen, c->rnd, sig);
+        uint32_t att = mldsa_sign(c->sk, c->pre, c->prelen, c->msg, c->mlen, c->rnd, sig);
         uint32_t dt = cycles() - t0;
-        mldsa_shake256(sig, MLDSA44_SIG_LEN, h, 32);
+        mldsa_shake256(sig, MLDSA_SIG_LEN, h, 32);
         int pass = att && same32(h, c->hsig);
         fails += !pass;
         puts_("sigGen tcId "); putdec(c->tc);
@@ -73,13 +75,13 @@ int main(void)
     {
         static const uint8_t msg[] = "Signed on PicoRV32 with the ML-DSA accelerators";
         static const uint8_t zero[32];
-        mldsa44_keygen(KG[0].seed, pk, sk);
+        mldsa_keygen(KG[0].seed, pk, sk);
         mp[0] = 0; mp[1] = 0;                                   // M' = 0x00 || 0x00 || M (empty context)
         for (uint32_t i = 0; i < sizeof msg - 1; i++) mp[2 + i] = msg[i];
-        uint32_t att = mldsa44_sign(sk, mp, 2, msg, sizeof msg - 1, zero, sig);
-        int ok1 = mldsa44_verify(pk, mp, sizeof msg + 1, sig);
+        uint32_t att = mldsa_sign(sk, mp, 2, msg, sizeof msg - 1, zero, sig);
+        int ok1 = mldsa_verify(pk, mp, sizeof msg + 1, sig);
         mp[5] ^= 1;
-        int ok2 = mldsa44_verify(pk, mp, sizeof msg + 1, sig);
+        int ok2 = mldsa_verify(pk, mp, sizeof msg + 1, sig);
         int pass = att && ok1 && !ok2;
         fails += !pass;
         puts_("round trip: sign ("); putdec(att); puts_(" attempts), verify ");
@@ -91,7 +93,7 @@ int main(void)
         const struct vcase *c = &CASES[n];
         prof_expand = prof_hash = prof_poly = 0;
         uint32_t t0 = cycles();
-        int ok = mldsa44_verify(c->pk, c->msg, c->mlen, c->sig);
+        int ok = mldsa_verify(c->pk, c->msg, c->mlen, c->sig);
         uint32_t t1 = cycles();
         int pass = ok == (int)c->expect;
         fails += !pass;

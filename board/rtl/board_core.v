@@ -1,6 +1,6 @@
 `timescale 1ns / 1ps
 
-// Board SoC for the Arty A7-35T: VexRiscv + 64 KB BRAM + UART + GPIO + DDR3 + ML-DSA / ML-KEM accelerators.
+// Board SoC for the Arty A7-35T: VexRiscv + 128 KB BRAM + UART + GPIO + DDR3 + ML-DSA / ML-KEM accelerators.
 // The MIG and the DDR3 clocking are in board_top.v, so the same module runs in sim/tb_board.v with the
 // behavioural MIG model.
 //
@@ -9,7 +9,8 @@
 // PicoRV32; VexRiscv needs about 3x fewer cycles for ML-KEM and ML-DSA (soc/soc_vex.sv vs soc/soc.sv).
 //
 // Memory map (CPU clock 100 MHz). The core treats byte addresses with bit 31 set as uncached IO.
-//   0x0000_0000  BRAM 64 KB: 0x0000 UART boot loader, 0x0100 application, stack below 0x1_0000
+//   0x0000_0000  BRAM 128 KB: 0x0000 UART boot loader, 0x0100 application, stack below 0x2_0000
+//                (64 KB until ML-DSA-65 and 87, whose buffers need about 80 and 100 KB)
 //                (port A: iBus, port B: dBus)
 //   0x1000_0000  DDR3 256 MB, cached by the core (write-through D-cache), ddr3_wb_bridge -> ddr3_arbiter
 //   0x8200_0000  GPIO -> LEDs
@@ -22,7 +23,7 @@ module board_core #(
     parameter FIRMWARE_FILE = "firmware.hex",
     parameter ZETA_FILE     = "zetas.mem",
     parameter KEM_ZETA_FILE = "kem_zetas.mem",
-    parameter integer MEM_WORDS = 16384
+    parameter integer MEM_WORDS = 32768
 ) (
     input  wire         clk,              // CLK100MHZ
     output wire [3:0]   led,

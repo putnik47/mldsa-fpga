@@ -1,5 +1,5 @@
 # cocotb test for rej_sampler.sv (RejNTTPoly after the hash).
-# Input words come from hashlib SHAKE128 (compared with verify/mldsa44.rej_ntt_poly) and from
+# Input words come from hashlib SHAKE128 (compared with verify/mldsa.rej_ntt_poly) and from
 # a synthetic stream where many 3-byte groups are >= q, so the reject path is exercised a lot.
 # Random gaps on the input stream.
 import hashlib, os, random, sys
@@ -8,7 +8,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, ClockCycles
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "verify"))
-import mldsa44 as m   # noqa: E402
+import mldsa as m   # noqa: E402
 
 Q, N = 8380417, 256
 
@@ -77,7 +77,7 @@ async def test_shake_seeds(dut):
         rejects += ref_sample(stream)[1] - N
         if n == 0:
             dut._log.info("no input gaps: %d cycles per polynomial", cyc)
-    dut._log.info("24 seeds match mldsa44.rej_ntt_poly, %d groups rejected in total", rejects)
+    dut._log.info("24 seeds match mldsa.rej_ntt_poly, %d groups rejected in total", rejects)
 
 
 @cocotb.test()

@@ -1,15 +1,16 @@
 # Board firmware (riscv64-unknown-elf-gcc, RV32IM):
 #   make boot.hex   boot loader, BRAM init file of the bitstream (only after a boot loader change)
-#   make app.bin    ML-DSA application, sent over UART by host/run_board.ps1 and host/sign.ps1
+#   make app.bin    ML-DSA-44 application, sent over UART by host/run_board.ps1 and host/sign.ps1
+#   make app_65.bin, app_87.bin   the same for ML-DSA-65 and 87 (host scripts: -Level 65 / 87)
 #   make kem.bin    ML-KEM application, sent over UART by host/kem_demo.ps1
 #   make sim        app image for the simulation test bench (sim/): jump to 0x100 at address 0, fast UART
 RV      = riscv64-unknown-elf-
-VERIFY  = ../../soc/fw_mldsa/mldsa44.c
-DEPS    = board.h ../../soc/mldsa_regs.h ../../soc/shake_io.h ../../soc/trng_io.h ../../soc/aes_io.h ../../soc/rng_io.h ../../soc/fw_mldsa/mldsa44.h
+VERIFY  = ../../soc/fw_mldsa/mldsa.c
+DEPS    = board.h ../../soc/mldsa_regs.h ../../soc/shake_io.h ../../soc/trng_io.h ../../soc/aes_io.h ../../soc/rng_io.h ../../soc/fw_mldsa/mldsa.h
 BIN2HEX = python3 ../../soc/firmware/bin2hex.py
-WORDS   = 16384
+WORDS   = 32768
 
-all: boot.hex app.bin kem.bin
+all: boot.hex app.bin app_65.bin app_87.bin kem.bin
 
 boot.hex: crt0.S boot.c board.h link_boot.ld
 	$(RV)gcc -march=rv32i -mabi=ilp32 -Os -ffreestanding -nostdlib -Wall -Wno-array-bounds -T link_boot.ld crt0.S boot.c -o boot.elf
@@ -21,6 +22,11 @@ app.bin: crt0.S main.c $(VERIFY) $(DEPS) link_app.ld
 	$(RV)gcc -march=rv32im_zicsr -mabi=ilp32 -O2 -ffreestanding -nostdlib -Wall -DCPU_VEX -T link_app.ld crt0.S main.c $(VERIFY) -o app.elf
 	$(RV)objcopy -O binary app.elf app.bin
 	$(RV)size app.elf
+
+app_%.bin: crt0.S main.c $(VERIFY) $(DEPS) link_app.ld
+	$(RV)gcc -march=rv32im_zicsr -mabi=ilp32 -O2 -ffreestanding -nostdlib -Wall -DCPU_VEX -DMLDSA_LEVEL=$* -T link_app.ld crt0.S main.c $(VERIFY) -o app_$*.elf
+	$(RV)objcopy -O binary app_$*.elf $@
+	$(RV)size app_$*.elf
 
 # ML-KEM application (KeyGen / Encaps / Decaps over UART, host/kem_demo.ps1); K = 2, 3 or 4
 K ?= 3
@@ -38,6 +44,6 @@ sim_app.hex: crt0.S main.c $(VERIFY) $(DEPS) link_app.ld Makefile
 	$(BIN2HEX) sim_image.bin sim_app.hex $(WORDS)
 
 clean:
-	rm -f boot.elf boot.bin boot.hex app.elf app.bin kem.elf kem.bin sim_app.elf sim_app.bin sim_image.bin sim_app.hex
+	rm -f boot.elf boot.bin boot.hex app.elf app.bin app_*.elf app_*.bin kem.elf kem.bin sim_app.elf sim_app.bin sim_image.bin sim_app.hex
 
 .PHONY: all sim clean

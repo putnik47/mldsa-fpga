@@ -25,15 +25,14 @@ make -C aes    SIM=verilator SIM_BUILD=/tmp/aes_core
 make -C aes    SIM=verilator SIM_BUILD=/tmp/aes_ghash TOP=ghash
 make -C soc/firmware
 make -C soc    SIM=verilator SIM_BUILD=/tmp/mldsa_soc
-make -C soc/fw_mldsa firmware.hex
-make -C soc    SIM=verilator SIM_BUILD=/tmp/mldsa_soc_mldsa FW=mldsa
+make -C soc/fw_mldsa all
+for l in 44 65 87; do make -C soc SIM=verilator SIM_BUILD=/tmp/mldsa_soc_mldsa FW=mldsa L=$l; done
 make -C soc/fw_mlkem all
 for k in 2 3 4; do make -C soc SIM=verilator SIM_BUILD=/tmp/mlkem_soc FW=mlkem K=$k; done
 make -C soc/fw_aes all
 make -C soc    SIM=verilator SIM_BUILD=/tmp/aes_soc FW=aes
 # the same firmware on the VexRiscv SoC
-make -C soc/fw_mldsa firmware_vex.hex
-make -C soc    SIM=verilator SIM_BUILD=/tmp/mldsa_soc_mldsa CPU=vex FW=mldsa
+for l in 44 65 87; do make -C soc SIM=verilator SIM_BUILD=/tmp/mldsa_soc_mldsa CPU=vex FW=mldsa L=$l; done
 for k in 2 3 4; do make -C soc SIM=verilator SIM_BUILD=/tmp/mlkem_soc CPU=vex FW=mlkem K=$k; done
 make -C soc    SIM=verilator SIM_BUILD=/tmp/aes_soc CPU=vex FW=aes
 make -C board/fw all sim                 # board firmware builds (the board test itself: board/sim/run_board_sim.ps1)

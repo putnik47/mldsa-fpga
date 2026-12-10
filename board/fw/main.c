@@ -1,4 +1,6 @@
-// ML-DSA-44 on the Arty A7-35T board: key generation, signing and verification over the UART.
+// ML-DSA-44, 65 or 87 (MLDSA_LEVEL, app.bin / app_65.bin / app_87.bin) on the Arty A7-35T board: key
+// generation, signing and verification over the UART. Sizes below are for ML-DSA-44 (65: pk 1952, sig 3309;
+// 87: pk 2592, sig 4627 bytes).
 // Protocol (115200 8N1, host side: host/run_board.ps1 and host/sign.ps1). The board prints "READY" and
 // waits for one command byte; after each command it prints "READY" again.
 //   'K' + 32-byte seed       KeyGen. Keeps the secret key in BRAM, prints "PK <hex>" (1312 bytes).
@@ -12,12 +14,12 @@
 //   'T' + u32 length + file  NIST test: the case file from host/make_cases.py goes to DDR3, every case is
 //                            verified, one line per case, then "RESULT: PASS|FAIL <right>/<total>".
 // Case file: u32 number of cases, then per case u32 tcId, u32 expected (1 valid / 0 invalid),
-//   u32 mlen, pk (1312 B), sig (2420 B), M' (mlen B), zero padding to 4 bytes.
+//   u32 mlen, pk (1312 B), sig (2420 B), M' (mlen B), each field zero-padded to 4 bytes.
 // All lengths are little-endian. Numbers in the replies are cycles of the 100 MHz CPU clock.
 #include <stdint.h>
 #include "board.h"
 #include "../../soc/mldsa_regs.h"
-#include "../../soc/fw_mldsa/mldsa44.h"
+#include "../../soc/fw_mldsa/mldsa.h"
 #include "../../soc/shake_io.h"
 #include "../../soc/trng_io.h"
 #include "../../soc/aes_io.h"
@@ -28,7 +30,7 @@
 #define MAX_MSG 8448
 #define MAX_FILE (16u << 20)      // 16 MB of the 256 MB DDR3
 
-static uint8_t pk[MLDSA44_PK_LEN], sk[MLDSA44_SK_LEN], sig[MLDSA44_SIG_LEN], msg[MAX_MSG];
+static uint8_t pk[MLDSA_PK_LEN], sk[MLDSA_SK_LEN], sig[MLDSA_SIG_LEN], msg[MAX_MSG];
 static int have_key;
 
 static void putdec(uint32_t v)
@@ -99,11 +101,11 @@ static void cmd_keygen(int from_trng)
     else for (int i = 0; i < 32; i++) seed[i] = uart_getc_block();
     prof_expand = 0;
     uint32_t t0 = cycles();
-    mldsa44_keygen(seed, pk, sk);
+    mldsa_keygen(seed, pk, sk);
     uint32_t dt = cycles() - t0;
     for (int i = 0; i < 32; i++) seed[i] = 0;
     have_key = 1;
-    uart_puts("PK "); puthex_bytes(pk, MLDSA44_PK_LEN); uart_puts("\r\n");
+    uart_puts("PK "); puthex_bytes(pk, MLDSA_PK_LEN); uart_puts("\r\n");
     uart_puts("KEYGEN cycles "); putdec(dt); uart_puts(" (ExpandA "); putdec(prof_expand); uart_puts(")\r\n");
 }
 
@@ -116,10 +118,10 @@ static void cmd_sign(int hedged)
     if (hedged && entropy32(rnd)) return;
     prof_expand = prof_hash = 0;
     uint32_t t0 = cycles();
-    uint32_t att = mldsa44_sign(sk, pre, 2, (const uint8_t *)DDR3, len, rnd, sig);
+    uint32_t att = mldsa_sign(sk, pre, 2, (const uint8_t *)DDR3, len, rnd, sig);
     uint32_t dt = cycles() - t0;
     if (!att) { uart_puts("ERROR: sign gave up\r\n"); return; }
-    uart_puts("SIG "); puthex_bytes(sig, MLDSA44_SIG_LEN); uart_puts("\r\n");
+    uart_puts("SIG "); puthex_bytes(sig, MLDSA_SIG_LEN); uart_puts("\r\n");
     uart_puts("SIGN attempts "); putdec(att); uart_puts(", cycles "); putdec(dt);
     uart_puts(" (ExpandA "); putdec(prof_expand); uart_puts(", H(tr||M') "); putdec(prof_hash); uart_puts(")\r\n");
 }
@@ -133,13 +135,14 @@ static void cmd_test(void)
         uint32_t tc = DDR3[off >> 2], expect = DDR3[(off + 4) >> 2], mlen = DDR3[(off + 8) >> 2];
         off += 12;
         if (mlen > MAX_MSG) { uart_puts("ERROR: message too long\r\n"); break; }
-        ddr_copy(pk, off, MLDSA44_PK_LEN);   off += MLDSA44_PK_LEN;
-        ddr_copy(sig, off, MLDSA44_SIG_LEN); off += MLDSA44_SIG_LEN;
-        ddr_copy(msg, off, mlen);            off += (mlen + 3) & ~3u;
+        // every field starts on a 4-byte boundary (ddr_copy reads words; the ML-DSA-65 signature is 3309 bytes)
+        ddr_copy(pk, off, MLDSA_PK_LEN);   off += (MLDSA_PK_LEN + 3) & ~3u;
+        ddr_copy(sig, off, MLDSA_SIG_LEN); off += (MLDSA_SIG_LEN + 3) & ~3u;
+        ddr_copy(msg, off, mlen);          off += (mlen + 3) & ~3u;
 
         prof_expand = prof_hash = prof_poly = 0;
         uint32_t t0 = cycles();
-        int ok = mldsa44_verify(pk, msg, mlen, sig);
+        int ok = mldsa_verify(pk, msg, mlen, sig);
         uint32_t dt = cycles() - t0;
         int pass = ok == (int)expect;
         right += pass;
@@ -170,7 +173,7 @@ int main(void)
 {
     UART_DIV = UART_DIVIDER;
     GPIO = 1;
-    uart_puts("ML-DSA-44 on Arty A7-35T, " CPU_NAME " + SHAKE / NTT / sampler accelerators\r\n");
+    uart_puts(MLDSA_NAME " on Arty A7-35T, " CPU_NAME " + SHAKE / NTT / sampler accelerators\r\n");
     for (;;) {
         uart_puts("READY\r\n");
         uint8_t c = uart_getc_block();
