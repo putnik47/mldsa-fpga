@@ -1,5 +1,5 @@
 BOOT
-VERIFIED ML-DSA-87: version 1, 18760 bytes, 542380 cycles
+VERIFIED ML-DSA-87 (547079 cycles) and SLH-DSA-SHAKE-256s (6660640 cycles): version 1, 18760 bytes
 RUN
 ML-DSA-44 on Arty A7-35T, VexRiscv + SHAKE / NTT / sampler accelerators
 READY

@@ -1,31 +1,35 @@
 BOOT
-REJECTED: signature
-secure boot: ML-DSA-87, key 0feffe06e1bbb9bb, minimum version 1
+REJECTED: ML-DSA-87 signature
+secure boot: ML-DSA-87 key 0feffe06e1bbb9bb and SLH-DSA-SHAKE-256s key 0fba8b7f12ce78f2, minimum version 1
 BOOT
-REJECTED: signature
-secure boot: ML-DSA-87, key 0feffe06e1bbb9bb, minimum version 1
+REJECTED: ML-DSA-87 signature
+secure boot: ML-DSA-87 key 0feffe06e1bbb9bb and SLH-DSA-SHAKE-256s key 0fba8b7f12ce78f2, minimum version 1
 BOOT
-REJECTED: signature
-secure boot: ML-DSA-87, key 0feffe06e1bbb9bb, minimum version 1
+REJECTED: ML-DSA-87 signature
+secure boot: ML-DSA-87 key 0feffe06e1bbb9bb and SLH-DSA-SHAKE-256s key 0fba8b7f12ce78f2, minimum version 1
+BOOT
+REJECTED: SLH-DSA-SHAKE-256s signature
+secure boot: ML-DSA-87 key 0feffe06e1bbb9bb and SLH-DSA-SHAKE-256s key 0fba8b7f12ce78f2, minimum version 1
 BOOT
 REJECTED: version below the minimum (rollback)
-secure boot: ML-DSA-87, key 0feffe06e1bbb9bb, minimum version 1
+secure boot: ML-DSA-87 key 0feffe06e1bbb9bb and SLH-DSA-SHAKE-256s key 0fba8b7f12ce78f2, minimum version 1
 BOOT
 REJECTED: bad header
-secure boot: ML-DSA-87, key 0feffe06e1bbb9bb, minimum version 1
+secure boot: ML-DSA-87 key 0feffe06e1bbb9bb and SLH-DSA-SHAKE-256s key 0fba8b7f12ce78f2, minimum version 1
 BOOT
-VERIFIED ML-DSA-87: version 1, 18760 bytes, 540460 cycles
+VERIFIED ML-DSA-87 (546444 cycles) and SLH-DSA-SHAKE-256s (6524682 cycles): version 1, 18760 bytes
 RUN
 ML-DSA-44 on Arty A7-35T, VexRiscv + SHAKE / NTT / sampler accelerators
 READY
-ROM write test: 97 words written, SHAKE256 of the ROM before 6c662fc4a790e5b9, after 6c662fc4a790e5b9: ROM unchanged
+ROM write test: 97 words written, SHAKE256 of the ROM before d35d6392e179d7cd, after d35d6392e179d7cd: ROM unchanged
 READY
 
-OK    one bit of the application flipped after signing: REJECTED: signature
-OK    version in the header changed from 1 to 5: REJECTED: signature
-OK    signed with another ML-DSA-87 key: REJECTED: signature
+OK    one bit of the application flipped after signing: REJECTED: ML-DSA-87 signature
+OK    version in the header changed from 1 to 5: REJECTED: ML-DSA-87 signature
+OK    ML-DSA-87 signature with another key: REJECTED: ML-DSA-87 signature
+OK    SLH-DSA signature with another key: REJECTED: SLH-DSA-SHAKE-256s signature
 OK    correctly signed, version 0 (rollback): REJECTED: version below the minimum (rollback)
 OK    wrong magic in the header: REJECTED: bad header
-OK    correctly signed, version 1: VERIFIED ML-DSA-87: version 1, 18760 bytes, 540460 cycles
-OK    application writes 97 words into the ROM: SHAKE256 of the ROM before 6c662fc4a790e5b9, after 6c662fc4a790e5b9: ROM unchanged
-RESULT: PASS (7 checks)
+OK    correctly signed, version 1: VERIFIED ML-DSA-87 (546444 cycles) and SLH-DSA-SHAKE-256s (6524682 cycles): version 1, 18760 bytes
+OK    application writes 97 words into the ROM: SHAKE256 of the ROM before d35d6392e179d7cd, after d35d6392e179d7cd: ROM unchanged
+RESULT: PASS (8 checks)

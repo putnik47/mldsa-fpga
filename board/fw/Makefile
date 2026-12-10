@@ -1,5 +1,5 @@
 # Board firmware (riscv64-unknown-elf-gcc, RV32IM):
-#   make boot.hex   secure boot ROM (ML-DSA-87 signature check), BRAM init file of the bitstream (only after a
+#   make boot.hex   secure boot ROM (ML-DSA-87 and SLH-DSA-SHAKE-256s signature check), BRAM init file of the bitstream (only after a
 #                   change of the ROM or of its key, boot_key.h from host/boot_keygen.py)
 #   make app.bin    ML-DSA-44 application, sent over UART by host/run_board.ps1 and host/sign.ps1
 #   make app_65.bin, app_87.bin   the same for ML-DSA-65 and 87 (host scripts: -Level 65 / 87)
@@ -14,10 +14,11 @@ WORDS   = 32768
 
 all: boot.hex app.bin app_65.bin app_87.bin kem.bin
 
-# only Verify of ML-DSA-87 is linked (--gc-sections drops KeyGen and Sign)
-boot.hex: crt0.S boot.c boot_key.h $(VERIFY) $(DEPS) link_boot.ld
+# only Verify of ML-DSA-87 is linked (--gc-sections drops KeyGen and Sign), and Verify of SLH-DSA-SHAKE-256s
+SLH = ../../soc/fw_slhdsa/slhdsa.c
+boot.hex: crt0.S boot.c boot_key.h $(VERIFY) $(SLH) ../../soc/fw_slhdsa/slhdsa.h $(DEPS) link_boot.ld
 	$(RV)gcc -march=rv32im_zicsr -mabi=ilp32 -Os -ffreestanding -nostdlib -Wall -DCPU_VEX -DMLDSA_LEVEL=87 \
-	    -ffunction-sections -fdata-sections -Wl,--gc-sections -T link_boot.ld crt0.S boot.c $(VERIFY) -o boot.elf
+	    -ffunction-sections -fdata-sections -Wl,--gc-sections -T link_boot.ld crt0.S boot.c $(VERIFY) $(SLH) -o boot.elf
 	$(RV)objcopy -O binary -j .text -j .rodata -j .data boot.elf boot.bin
 	$(RV)size boot.elf
 	$(BIN2HEX) boot.bin boot.hex $(WORDS)

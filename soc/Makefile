@@ -2,7 +2,8 @@
 # make FW=mldsa [L=44|65|87] -> ML-DSA-44/65/87 KeyGen, Sign and Verify on NIST ACVP cases, 256 KB RAM
 # make FW=mlkem [K=2|3|4] -> ML-KEM-512/768/1024 KeyGen, Encaps, Decaps on NIST ACVP cases, 128 KB RAM
 # make FW=aes     -> AES-256-GCM and CTR_DRBG on NIST cases, 128 KB RAM
-# CPU=vex (with FW=mldsa, FW=mlkem or FW=aes) -> the same on the VexRiscv SoC (soc_vex.sv) instead of PicoRV32
+# make FW=slhdsa  -> SLH-DSA-SHAKE-256s Verify on NIST cases, 256 KB RAM
+# CPU=vex (with FW=mldsa, FW=mlkem, FW=aes or FW=slhdsa) -> the same on the VexRiscv SoC (soc_vex.sv) instead of PicoRV32
 SIM ?= verilator
 CPU ?= pico
 TOPLEVEL_LANG = verilog
@@ -32,6 +33,11 @@ SIM_BUILD ?= sim_build
 override SIM_BUILD := $(SIM_BUILD)_k$(K)
 COCOTB_TEST_MODULES = test_mlkem
 EXTRA_ARGS += -GFIRMWARE='"fw_mlkem/$(FWP)_k$(K).hex"' -GMEM_WORDS=32768
+else ifeq ($(FW),slhdsa)
+SIM_BUILD ?= sim_build
+override SIM_BUILD := $(SIM_BUILD)_slh
+COCOTB_TEST_MODULES = test_slhdsa
+EXTRA_ARGS += -GFIRMWARE='"fw_slhdsa/$(FWP).hex"' -GMEM_WORDS=65536
 else ifeq ($(FW),aes)
 COCOTB_TEST_MODULES = test_aes
 EXTRA_ARGS += -GFIRMWARE='"fw_aes/$(FWP).hex"' -GMEM_WORDS=32768

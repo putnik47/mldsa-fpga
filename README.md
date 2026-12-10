@@ -3,7 +3,8 @@
 Hardware accelerators for the two NIST post-quantum standards, ML-DSA (FIPS 204, signatures, formerly
 CRYSTALS-Dilithium) and ML-KEM (FIPS 203, key encapsulation, formerly CRYSTALS-Kyber), written in
 SystemVerilog, verified with cocotb against Python reference models and NIST ACVP vectors, and running on a
-Digilent Arty A7-35T (Xilinx Artix-7 XC7A35T) with a RISC-V CPU.
+Digilent Arty A7-35T (Xilinx Artix-7 XC7A35T) with a RISC-V CPU. SLH-DSA (FIPS 205, hash-based signatures,
+formerly SPHINCS+) Verify runs on the same SHAKE core, in a hybrid secure boot with ML-DSA-87.
 
 Status:
 
@@ -16,10 +17,13 @@ Status:
   parameter set (1.7, 2.6 and 3.7 ms per valid signature on average). A document signed on the board
   (`board/host/demo/`) verifies in OpenSSL 3.5, and the board signature is byte for byte the deterministic
   signature OpenSSL makes from the same key seed, for all three parameter sets.
-- **Secure boot with ML-DSA-87**: the boot ROM in the bitstream starts an application only if it is
-  signed with the ML-DSA-87 key whose public half is in the ROM (signed with OpenSSL 3.5) and is not older
-  than the minimum version; the hardware write-protects the ROM. On the board it refuses a flipped bit, a
-  changed header, another key, a rollback and a bad header, and starts the signed image after a 5.4 ms check.
+- **Hybrid secure boot, ML-DSA-87 and SLH-DSA-SHAKE-256s**: the boot ROM in the bitstream starts an
+  application only if both signatures are valid (lattice-based and hash-based: a forger has to break
+  both), made with the keys whose public halves are in the ROM (signed with OpenSSL 3.5), and if it is not
+  older than the minimum version; the hardware write-protects the ROM. On the board it refuses a flipped
+  bit, a changed header, another key for either scheme, a rollback and a bad header, and starts the signed
+  image after 5.5 ms (ML-DSA-87) and 65 ms (SLH-DSA) of checks. The SLH-DSA model passes all 316 NIST ACVP
+  cases of the six SHAKE parameter sets.
 - **On-chip entropy source** with the SP 800-90B health tests in hardware and SHA3-256 conditioning: the
   board makes ML-KEM and ML-DSA key pairs from seeds that never leave the chip, and signs with hedged
   ML-DSA (fresh randomness per signature, the FIPS 204 default). Assessed with the NIST SP 800-90B tool
@@ -85,10 +89,11 @@ Its DMA engine is a second master on the RAM data port:
 | SoC | `soc/soc.sv`, `soc/soc_vex.sv` | Simulation SoCs: PicoRV32 or VexRiscv, RAM in block RAM, console, `mldsa_accel` |
 | Board SoC | `board/rtl/` | Arty A7-35T: VexRiscv, 128 KB BRAM with a write-protected boot ROM, UART, DDR3 through MIG with an arbiter, `mldsa_accel` |
 | ML-DSA firmware | `soc/fw_mldsa/` | ML-DSA KeyGen, Sign and Verify (FIPS 204 Algorithms 6, 7, 8) in C on the accelerators (`mldsa.c`, shared by the simulation and the board); parameter set (44, 65, 87) chosen at build time |
+| SLH-DSA firmware | `soc/fw_slhdsa/` | SLH-DSA Verify (FIPS 205 Algorithm 20 and below) in C on the SHAKE accelerator (`slhdsa.c`, shared by the simulation and the boot ROM); SHAKE parameter set chosen at build time |
 | ML-KEM firmware | `soc/fw_mlkem/` | ML-KEM KeyGen, Encaps and Decaps (FIPS 203 Algorithms 16, 17, 18) and the key checks in C on the accelerators (`mlkem.c`, shared by the simulation and the board); parameter set chosen at build time |
-| Board firmware | `board/fw/` | Secure boot ROM (ML-DSA-87 signature check of the application); ML-DSA application (KeyGen, sign a file, verify the NIST cases from DDR3); ML-KEM application (KeyGen, Encaps, Decaps over the UART) |
+| Board firmware | `board/fw/` | Secure boot ROM (ML-DSA-87 and SLH-DSA-SHAKE-256s signature check of the application); ML-DSA application (KeyGen, sign a file, verify the NIST cases from DDR3); ML-KEM application (KeyGen, Encaps, Decaps over the UART) |
 | Self-test firmware | `soc/firmware/` | C code that drives the accelerators and checks the results itself |
-| Python models | `verify/mldsa.py`, `verify/mlkem.py` | ML-DSA and ML-KEM (all three parameter sets each) written from FIPS 204 / 203, checked against NIST ACVP and OpenSSL |
+| Python models | `verify/mldsa.py`, `verify/slhdsa.py`, `verify/mlkem.py` | ML-DSA and ML-KEM (all three parameter sets each), SLH-DSA (the six SHAKE sets) written from FIPS 204 / 203, checked against NIST ACVP and OpenSSL |
 
 Modular reduction: for ML-DSA, q = 2^23 - 2^13 + 1, so 2^23 = 2^13 - 1 (mod q) and a product of up to
 47 bits is reduced with shifts and additions in three passes. For ML-KEM, q = 3329 has no such shape, so
@@ -122,6 +127,8 @@ Every block is checked against an independent reference:
 | `trng/test_trng_health.py` | SP 800-90B health tests exactly at their cutoffs: 40 equal samples in a row pass, 41 fail; 792 of 1024 pass, 793 fail; 200 000 random samples raise no alarm; clear restarts both tests | PASS |
 | `soc/test_soc.py` | Self-test firmware on PicoRV32: SHAKE128("abc"), SHAKE256 of 200 bytes, polynomial product; vectors generated by Python | PASS |
 | `verify/acvp_check.py` | Python ML-DSA model vs NIST ACVP, per parameter set (44, 65, 87): keyGen 25, sigGen 60 (deterministic and randomised), sigVer 30; 345 cases | 0 failures |
+| `verify/acvp_check_slh.py` | Python SLH-DSA model vs NIST ACVP, the six SHAKE parameter sets: keyGen 60, sigVer 168 (external and internal interface), sigGen 88 (deterministic and randomised; the "f" sets and SHAKE-256s) | 0 failures |
+| `soc/test_slhdsa.py` | SLH-DSA-SHAKE-256s Verify firmware on PicoRV32 and on VexRiscv: 6 NIST sigVer cases (2 valid, modified message, R, SIG_FORS, SIG_HT) | all match NIST |
 | `verify/acvp_check_kem.py` | Python ML-KEM model vs NIST ACVP, all three parameter sets: keyGen, encapsulation, decapsulation of valid and modified ciphertexts, key checks; 240 cases | 0 failures |
 | `verify/openssl_check_kem.py` | Python ML-KEM-768 model vs OpenSSL 3.5: same public key from a seed, shared secret in both directions, same implicit-rejection key for a modified ciphertext; 20 keys | 0 failures |
 | `soc/test_mldsa.py` | ML-DSA firmware on PicoRV32 and on VexRiscv, ML-DSA-44, 65 and 87: per parameter set 2 NIST keyGen (pk and sk); 3 sigGen (external with context, internal, hedged); sign + verify round trip; 6 or 7 sigVer cases (valid, and modified message, hint, z, commitment) | all match NIST |
@@ -135,7 +142,7 @@ Every block is checked against an independent reference:
 | Arty A7-35T board + OpenSSL 3.5.7 | ML-DSA-44, 65 and 87: KeyGen and Sign of `board/host/demo/document.txt` on the board, checked with the Python model and OpenSSL (`board/host/check_signature.ps1 -Level`) | same key and signature as OpenSSL |
 | Arty A7-35T board + OpenSSL 3.5.7 | ML-KEM-768 (`board/host/kem_demo.ps1`), 3 keys: same key from the same seed, OpenSSL encap / board decap, board encap / OpenSSL decap, modified ciphertext; log in `board/host/kem_board_log.txt` | 12/12 checks |
 | Arty A7-35T board + OpenSSL 3.5.7 | Secure channel (`board/host/channel_demo.ps1`): ML-KEM-768 key agreement, AES-256-GCM messages both ways, a flipped bit and a wrong direction label rejected | 7/7 checks |
-| Arty A7-35T board + OpenSSL 3.5.7 | Secure boot (`board/host/secure_boot_demo.ps1`): 5 bad images refused (flipped bit, changed header, other key, rollback, bad header), the signed one started, the ROM unchanged after the application writes into it; log in `board/host/secure_boot_log.txt` | 7/7 checks |
+| Arty A7-35T board + OpenSSL 3.5.7 | Hybrid secure boot (`board/host/secure_boot_demo.ps1`): 6 bad images refused (flipped bit, changed header, another ML-DSA-87 key, another SLH-DSA key, rollback, bad header), the signed one started, the ROM unchanged after the application writes into it; log in `board/host/secure_boot_log.txt` | 8/8 checks |
 | Arty A7-35T board | Entropy source (`board/host/trng_board.ps1`): 1 000 000 raw samples without a health-test failure, keys from the DRBG work with OpenSSL; 58 collections in a row on a board that had been running for tens of minutes, at room temperature | PASS |
 
 Accelerator cycle counts, from start to done (the unit tests check them exactly):
@@ -566,53 +573,78 @@ side-channel or fault attacks.
 ## Secure boot
 
 The only program in the bitstream is a boot ROM (`board/fw/boot.c`, 24 KB at the start of the BRAM). It
-takes an application over the UART and starts it only if the application is signed with ML-DSA-87 by the
-key whose public half is built into the ROM, and if its version is not below the ROM's minimum:
+takes an application over the UART and starts it only if the application carries two valid signatures,
+ML-DSA-87 (FIPS 204, lattice-based) and SLH-DSA-SHAKE-256s (FIPS 205, hash-based), made with the keys whose
+public halves are built into the ROM, and if its version is not below the ROM's minimum:
 
 ```
-image = header (magic, version, load address 0x6000, length) || application || ML-DSA-87 signature
-signature = ML-DSA-87.Sign(sk, header || application, context "mldsa-fpga secure boot")   (OpenSSL 3.5)
+image = header (magic, version, load address 0x6000, length) || application || ML-DSA-87 sig || SLH-DSA sig
+both signatures = Sign(sk, header || application, context "mldsa-fpga secure boot")   (OpenSSL 3.5)
 ```
 
+- **Hybrid.** A forger has to break both schemes. ML-DSA rests on module lattices, which are young as a
+  basis for standards; SLH-DSA rests only on the security of SHAKE256, which is well understood, but its
+  signatures are large (29 792 bytes) and slow to make. Together they cost one more signature on the wire
+  and 65 ms at boot.
 - **The ROM is write-protected in hardware** (`board_core.v`): writes to its 24 KB from the CPU and from
   the DMA are dropped at the BRAM write port, so a running application cannot change the code or the
-  public key. The check is on the address the BRAM sees, so aliases above 128 KB are covered too.
+  public keys. The check is on the address the BRAM sees, so aliases above 128 KB are covered too.
 - **The image is checked where it runs.** It is received at 0x6000 and verified there, with Verify on
-  M' = prefix || application in place (`mldsa_verify_pre`), so nothing is copied after the check.
+  M' = prefix || application in place (`mldsa_verify_pre`, `slh_verify_pre`), so nothing is copied after
+  the check.
 - **The header is signed too**, so the version and the load address cannot be changed. A version below
-  `MIN_VERSION` is refused even with a valid signature (anti-rollback). A rejected image is erased, and
+  `MIN_VERSION` is refused even with valid signatures (anti-rollback). A rejected image is erased, and
   the ROM waits for the next one.
 - **Signing is standard**: `host/sign_image.py` signs with OpenSSL 3.5 (`pkeyutl -sign -pkeyopt
-  context-string:...`) and checks the signature with the Python model against the key in the ROM. The key
-  pair comes from `host/boot_keygen.py`: the public key goes into `fw/boot_key.h` and the bitstream, the
-  signing key stays on the computer that made it (`host/boot_keys/`, not in the repository), so a clone
-  makes its own key and bitstream. The board scripts sign every application on the way
-  (`host/boot_image.ps1`).
+  context-string:...`, both schemes) and checks both signatures with the Python models against the keys in
+  the ROM. The key pairs come from `host/boot_keygen.py`: the public keys go into `fw/boot_key.h` and the
+  bitstream, the signing keys stay on the computer that made them (`host/boot_keys/`, not in the
+  repository), so a clone makes its own keys and bitstream. The board scripts sign every application on the
+  way (`host/boot_image.ps1`).
 
-The ROM holds only ML-DSA-87 Verify, the shared SHAKE / NTT / sampler drivers and the public key: 6.8 KB
-of code and constants (2.5 KB of it the key), 18 KB of variables above the largest image. Checking an
-18 KB application takes 540 K cycles (5.4 ms): the ROM is built for size (`-Os`), and H(tr || M') hashes
-the whole image. `host/secure_boot_demo.ps1` on the board:
+The ROM holds only the two Verify functions, the SHAKE / NTT / sampler drivers and the public keys: 10.1 KB
+of code and constants (2.6 KB of it the keys), 49 KB of variables above the largest image (29 KB of them the
+SLH-DSA signature). `host/secure_boot_demo.ps1` on the board:
 
 ```
-secure boot: ML-DSA-87, key 0feffe06e1bbb9bb, minimum version 1
-OK    one bit of the application flipped after signing: REJECTED: signature
-OK    version in the header changed from 1 to 5: REJECTED: signature
-OK    signed with another ML-DSA-87 key: REJECTED: signature
+secure boot: ML-DSA-87 key 0feffe06e1bbb9bb and SLH-DSA-SHAKE-256s key 0fba8b7f12ce78f2, minimum version 1
+OK    one bit of the application flipped after signing: REJECTED: ML-DSA-87 signature
+OK    version in the header changed from 1 to 5: REJECTED: ML-DSA-87 signature
+OK    ML-DSA-87 signature with another key: REJECTED: ML-DSA-87 signature
+OK    SLH-DSA signature with another key: REJECTED: SLH-DSA-SHAKE-256s signature
 OK    correctly signed, version 0 (rollback): REJECTED: version below the minimum (rollback)
 OK    wrong magic in the header: REJECTED: bad header
-OK    correctly signed, version 1: VERIFIED ML-DSA-87: version 1, 18760 bytes, 540460 cycles
-OK    application writes 97 words into the ROM: SHAKE256 of the ROM before 6c662fc4a790e5b9, after 6c662fc4a790e5b9: ROM unchanged
-RESULT: PASS (7 checks)
+OK    correctly signed, version 1: VERIFIED ML-DSA-87 (546444 cycles) and SLH-DSA-SHAKE-256s (6524682 cycles): version 1, 18760 bytes
+OK    application writes 97 words into the ROM: SHAKE256 of the ROM before d35d6392e179d7cd, after d35d6392e179d7cd: ROM unchanged
+RESULT: PASS (8 checks)
 ```
+
+### SLH-DSA Verify on the SHAKE core
+
+`soc/fw_slhdsa/slhdsa.c` is FIPS 205 Verify for the SHAKE parameter sets: H_msg, the FORS trees and the
+d = 8 layers of XMSS trees with their WOTS+ chains. Every F, H and T_l is one SHAKE256 run on the
+accelerator (PK.seed || ADRS || message, put together in one buffer so the DMA takes it in one go); the CPU
+only moves 32-byte values and keeps the addresses. A SHAKE-256s Verify is about 4 400 SHAKE256 runs, most
+of them F in the WOTS+ chains (on average half of the 67 x 15 steps per layer):
+
+| SLH-DSA-SHAKE-256s Verify | Cycles | SHAKE256 runs |
+|---|---|---|
+| VexRiscv simulation, `-O2`, NIST cases | 4.15 M to 4.41 M | 4 349 to 4 649 |
+| Board boot ROM, `-Os`, 18 KB image (H_msg hashes it) | 6.4 M to 6.7 M | |
+
+About 950 cycles per hash, of which the Keccak-f permutation itself is a small part: the rest is the CPU
+copying the input, starting the SHAKE run and reading the output. A hardware unit that keeps PK.seed and
+runs whole chains would make it several times faster; at boot, 65 ms does not matter. The Python model
+(`verify/slhdsa.py`) also has KeyGen and Sign and passes all NIST ACVP cases of the six SHAKE sets; the
+signatures for the board come from OpenSSL 3.5, and the model accepts them.
 
 Limits: the root of trust is the bitstream, and the bitstream itself is neither encrypted nor
 authenticated here: whoever can program the FPGA over JTAG can load another ROM. A product would use the
 7-series bitstream encryption and authentication (AES-256 and HMAC, key in eFUSE or battery-backed RAM)
 and disable JTAG. The minimum version is fixed in the ROM; a real anti-rollback counter needs one-time
-programmable memory. The signing key belongs in an HSM, not on a laptop. CNSA 2.0 names the stateful
-hash-based schemes LMS and XMSS for firmware signing; a stateless hash-based signature (SLH-DSA,
-FIPS 205) next to ML-DSA-87 is the next step here.
+programmable memory. The signing keys belong in an HSM, not on a laptop. CNSA 2.0 names the stateful
+hash-based schemes LMS and XMSS for firmware signing; SLH-DSA is the stateless relative, without their
+risk of reusing a one-time key, at the price of larger signatures.
 
 ## Running on the Arty A7-35T
 
@@ -746,8 +778,10 @@ Still open:
 11. ~~ML-DSA-65 and ML-DSA-87.~~ Done: same hardware, a firmware build option, 30/30 NIST cases each on
     the board and the same signatures as OpenSSL.
 12. ~~Secure boot: the boot ROM checks an ML-DSA-87 signature of the application.~~ Done, with a
-    write-protected ROM and anti-rollback; SLH-DSA next to it is next.
-13. ML-DSA Sign: profile the CPU work (ExpandMask, Decompose, MakeHint, packing) and move the largest parts
+    write-protected ROM and anti-rollback.
+13. ~~SLH-DSA (FIPS 205) next to ML-DSA-87 in the boot ROM.~~ Done: hybrid secure boot, both signatures
+    made by OpenSSL 3.5, SLH-DSA-SHAKE-256s Verify on the SHAKE core.
+14. ML-DSA Sign: profile the CPU work (ExpandMask, Decompose, MakeHint, packing) and move the largest parts
     into hardware.
 
 ## Running
@@ -757,12 +791,14 @@ Requirements: Verilator 5.036 or newer, Python 3 with cocotb 2.x, `riscv64-unkno
 
 ```
 ./run_all.sh                 # all tests (both CPUs, all ML-KEM parameter sets)
-verify/get_acvp.sh && python3 verify/acvp_check.py   # Python ML-DSA model vs NIST ACVP (downloads 17 MB)
+verify/get_acvp.sh && python3 verify/acvp_check.py   # Python ML-DSA model vs NIST ACVP (downloads about 90 MB)
+python3 verify/acvp_check_slh.py                     # Python SLH-DSA model vs NIST ACVP (about 3 min)
 python3 verify/acvp_check_kem.py                     # Python ML-KEM model vs NIST ACVP
 python3 verify/acvp_check_aes.py                     # Python AES / GCM / CTR_DRBG model vs NIST (about 1 min)
 make -C soc/fw_aes && make -C soc FW=aes             # AES-256-GCM and CTR_DRBG firmware on PicoRV32
 python3 verify/openssl_check_kem.py                  # Python ML-KEM model vs OpenSSL 3.5
 make -C soc/fw_mldsa && make -C soc FW=mldsa         # ML-DSA KeyGen, Sign, Verify firmware on PicoRV32
+make -C soc/fw_slhdsa && make -C soc FW=slhdsa       # SLH-DSA-SHAKE-256s Verify on PicoRV32
 make -C soc/fw_mlkem && make -C soc FW=mlkem K=3     # ML-KEM-768 (K=2: 512, K=4: 1024) on PicoRV32
 make -C soc CPU=vex FW=mlkem K=3                     # the same on VexRiscv
 make -C kem TOP=kem_sampler                          # one block's tests
@@ -772,7 +808,7 @@ vivado -mode batch -source synth_shake.tcl           # from keccak/, out-of-cont
 Board (from `board/`; Vivado 2024.2 on Windows, firmware built with the same RISC-V gcc):
 
 ```
-python host/boot_keygen.py                           # once: ML-DSA-87 key of the boot ROM (fw/boot_key.h)
+python host/boot_keygen.py                           # once: ML-DSA-87 and SLH-DSA keys of the boot ROM (fw/boot_key.h)
 make -C fw all sim                                   # boot ROM, ML-DSA and ML-KEM applications, simulation image
 powershell -File sim\run_board_sim.ps1               # whole board SoC in xsim, 2 NIST cases
 vivado -mode batch -source create_project.tcl        # project and MIG IP

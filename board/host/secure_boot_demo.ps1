@@ -1,13 +1,14 @@
-# Secure boot on the Arty A7-35T: the boot ROM (fw/boot.c) must refuse every image that is not signed with
-# its ML-DSA-87 key or is older than its minimum version, and start the one that is.
+# Secure boot on the Arty A7-35T: the boot ROM (fw/boot.c) must refuse every image that is not signed with both
+# of its keys (ML-DSA-87 and SLH-DSA-SHAKE-256s) or is older than its minimum version, and start the one that is.
 # Run from board/:  powershell -File host\secure_boot_demo.ps1 [-Port COM4]
-# Needs build/board_top.bit, fw/app.bin, OpenSSL 3.5, the boot key (host/boot_keygen.py). Images, in order:
-#   1. one bit of the application flipped after signing         -> REJECTED: signature
-#   2. version in the header changed from 1 to 5 after signing  -> REJECTED: signature (the header is signed too)
-#   3. signed with another ML-DSA-87 key                        -> REJECTED: signature
-#   4. correctly signed, but version 0                          -> REJECTED: version (rollback)
-#   5. wrong magic in the header                                -> REJECTED: bad header
-#   6. correctly signed, version 1                              -> VERIFIED, the application runs
+# Needs build/board_top.bit, fw/app.bin, OpenSSL 3.5, the boot keys (host/boot_keygen.py). Images, in order:
+#   1. one bit of the application flipped after signing          -> REJECTED: ML-DSA-87 signature
+#   2. version in the header changed from 1 to 5 after signing   -> REJECTED: ML-DSA-87 signature (the header is signed too)
+#   3. ML-DSA-87 signature with another key, SLH-DSA correct     -> REJECTED: ML-DSA-87 signature
+#   4. ML-DSA-87 correct, SLH-DSA signature with another key     -> REJECTED: SLH-DSA signature (both are needed)
+#   5. correctly signed, but version 0                           -> REJECTED: version (rollback)
+#   6. wrong magic in the header                                 -> REJECTED: bad header
+#   7. correctly signed, version 1                               -> VERIFIED, the application runs
 # Then the application tries to overwrite the ROM ('W'): the ROM must stay the same. Log: host/secure_boot_log.txt
 param(
     [string]$Port    = "COM4",
@@ -40,17 +41,22 @@ $good = Get-BootImage $AppBin
 $flip = $good.Clone(); $flip[16 + 1000] = $flip[16 + 1000] -bxor 0x04
 $hdr  = $good.Clone(); $hdr[4] = 5
 $otherKey = "host\boot_keys\other_sk.pem"
-if (-not (Test-Path $otherKey)) {
-    & "C:\Program Files\Git\clangarm64\bin\openssl.exe" genpkey -algorithm ML-DSA-87 -out $otherKey
-    if ($LASTEXITCODE -ne 0) { throw "openssl genpkey failed" }
+$otherSlh = "host\boot_keys\other_slh_sk.pem"
+foreach ($k in @(@($otherKey, "ML-DSA-87"), @($otherSlh, "SLH-DSA-SHAKE-256s"))) {
+    if (-not (Test-Path $k[0])) {
+        & "C:\Program Files\Git\clangarm64\bin\openssl.exe" genpkey -algorithm $k[1] -out $k[0]
+        if ($LASTEXITCODE -ne 0) { throw "openssl genpkey failed" }
+    }
 }
-$other = Sign "fw\app_other_key.img" @("--key", $otherKey, "--any-key")
+$other    = Sign "fw\app_other_key.img" @("--key", $otherKey, "--any-key")
+$otherSlh = Sign "fw\app_other_slh_key.img" @("--slh-key", $otherSlh, "--any-key")
 $old   = Sign "fw\app_v0.img" @("--version", "0")
 $magic = $good.Clone(); $magic[0] = 0x58
 $cases = @(
-    @("one bit of the application flipped after signing", $flip,  "REJECTED: signature"),
-    @("version in the header changed from 1 to 5",        $hdr,   "REJECTED: signature"),
-    @("signed with another ML-DSA-87 key",                $other, "REJECTED: signature"),
+    @("one bit of the application flipped after signing", $flip,  "REJECTED: ML-DSA-87 signature"),
+    @("version in the header changed from 1 to 5",        $hdr,   "REJECTED: ML-DSA-87 signature"),
+    @("ML-DSA-87 signature with another key",             $other, "REJECTED: ML-DSA-87 signature"),
+    @("SLH-DSA signature with another key",               $otherSlh, "REJECTED: SLH-DSA-SHAKE-256s signature"),
     @("correctly signed, version 0 (rollback)",           $old,   "REJECTED: version"),
     @("wrong magic in the header",                        $magic, "REJECTED: bad header"),
     @("correctly signed, version 1",                      $good,  "VERIFIED")

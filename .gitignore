@@ -44,3 +44,6 @@ board/host/trng_sign/
 trng/data/samples.bin
 board/host/boot_keys/
 board/fw/*.img
+soc/fw_slhdsa/firmware*.elf
+soc/fw_slhdsa/firmware*.bin
+soc/fw_slhdsa/firmware*.hex
