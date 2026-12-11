@@ -64,6 +64,7 @@ module board_top #(
     wire         app_en, app_wdf_end, app_wdf_wren, app_rd_data_end, app_rd_data_valid, app_rdy, app_wdf_rdy;
     wire [127:0] app_wdf_data, app_rd_data;
     wire [15:0]  app_wdf_mask;
+    wire [11:0]  device_temp;
 
     mig_7series_0 u_ddr3 (
         .ddr3_dq (ddr3_dq), .ddr3_dqs_n (ddr3_dqs_n), .ddr3_dqs_p (ddr3_dqs_p),
@@ -78,11 +79,11 @@ module board_top #(
         .app_sr_req (1'b0), .app_ref_req (1'b0), .app_zq_req (1'b0),
         .app_sr_active (), .app_ref_ack (), .app_zq_ack (),
         .ui_clk (ui_clk), .ui_clk_sync_rst (ui_clk_sync_rst), .init_calib_complete (calib_done),
-        .device_temp (), .sys_rst (ddr3_sys_rst_n));
+        .device_temp (device_temp), .sys_rst (ddr3_sys_rst_n));
 
     // ---------------- SoC ----------------
     board_core #(.FIRMWARE_FILE(FIRMWARE_FILE), .ZETA_FILE(ZETA_FILE), .KEM_ZETA_FILE(KEM_ZETA_FILE)) u_core (
-        .clk (CLK100MHZ), .led (led), .uart_tx (uart_rxd_out), .uart_rx (uart_txd_in),
+        .clk (CLK100MHZ), .led (led), .uart_tx (uart_rxd_out), .uart_rx (uart_txd_in), .device_temp (device_temp),
         .ui_clk (ui_clk), .ui_clk_sync_rst (ui_clk_sync_rst), .calib_done (calib_done),
         .app_addr (app_addr), .app_cmd (app_cmd), .app_en (app_en),
         .app_wdf_data (app_wdf_data), .app_wdf_end (app_wdf_end), .app_wdf_mask (app_wdf_mask),

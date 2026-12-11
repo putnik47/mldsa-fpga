@@ -17,9 +17,9 @@ BOOT
 REJECTED: bad header
 secure boot: ML-DSA-87 key 0feffe06e1bbb9bb and SLH-DSA-SHAKE-256s key 0fba8b7f12ce78f2, minimum version 1
 BOOT
-VERIFIED ML-DSA-87 (546444 cycles) and SLH-DSA-SHAKE-256s (6524682 cycles): version 1, 18760 bytes
+VERIFIED ML-DSA-87 (546595 cycles) and SLH-DSA-SHAKE-256s (6313076 cycles): version 1, 19064 bytes
 RUN
-ML-DSA-44 on Arty A7-35T, VexRiscv + SHAKE / NTT / sampler accelerators
+ML-DSA-44 on Arty A7-35T, VexRiscv + SHAKE / NTT / sampler accelerators, die 47.9 C
 READY
 ROM write test: 97 words written, SHAKE256 of the ROM before d35d6392e179d7cd, after d35d6392e179d7cd: ROM unchanged
 READY
@@ -30,6 +30,6 @@ OK    ML-DSA-87 signature with another key: REJECTED: ML-DSA-87 signature
 OK    SLH-DSA signature with another key: REJECTED: SLH-DSA-SHAKE-256s signature
 OK    correctly signed, version 0 (rollback): REJECTED: version below the minimum (rollback)
 OK    wrong magic in the header: REJECTED: bad header
-OK    correctly signed, version 1: VERIFIED ML-DSA-87 (546444 cycles) and SLH-DSA-SHAKE-256s (6524682 cycles): version 1, 18760 bytes
+OK    correctly signed, version 1: VERIFIED ML-DSA-87 (546595 cycles) and SLH-DSA-SHAKE-256s (6313076 cycles): version 1, 19064 bytes
 OK    application writes 97 words into the ROM: SHAKE256 of the ROM before d35d6392e179d7cd, after d35d6392e179d7cd: ROM unchanged
 RESULT: PASS (8 checks)

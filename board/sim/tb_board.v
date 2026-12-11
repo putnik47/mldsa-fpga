@@ -30,6 +30,7 @@ module tb_board;
         .KEM_ZETA_FILE ("../../../kem/kem_zetas.mem")
     ) dut (
         .clk (clk), .led (led), .uart_tx (board_tx), .uart_rx (board_rx),
+        .device_temp (12'd2626),            // 50 degrees C
         .ui_clk (ui_clk), .ui_clk_sync_rst (ui_rst), .calib_done (calib),
         .app_addr (app_addr), .app_cmd (app_cmd), .app_en (app_en),
         .app_wdf_data (app_wdf_data), .app_wdf_end (app_wdf_end), .app_wdf_mask (app_wdf_mask),

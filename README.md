@@ -614,7 +614,7 @@ OK    ML-DSA-87 signature with another key: REJECTED: ML-DSA-87 signature
 OK    SLH-DSA signature with another key: REJECTED: SLH-DSA-SHAKE-256s signature
 OK    correctly signed, version 0 (rollback): REJECTED: version below the minimum (rollback)
 OK    wrong magic in the header: REJECTED: bad header
-OK    correctly signed, version 1: VERIFIED ML-DSA-87 (546444 cycles) and SLH-DSA-SHAKE-256s (6524682 cycles): version 1, 18760 bytes
+OK    correctly signed, version 1: VERIFIED ML-DSA-87 (546595 cycles) and SLH-DSA-SHAKE-256s (6313076 cycles): version 1, 19064 bytes
 OK    application writes 97 words into the ROM: SHAKE256 of the ROM before d35d6392e179d7cd, after d35d6392e179d7cd: ROM unchanged
 RESULT: PASS (8 checks)
 ```
@@ -702,19 +702,19 @@ Arty A7-35T board SoC, full implementation with the MIG IP and the board constra
 
 | Design | LUT | FF | BRAM | DSP | Worst slack |
 |---|---|---|---|---|---|
-| Whole board | 14 838 (71 %) | 9 835 | 42.5 (85 %) | 8 | 0.69 ns |
-| of which VexRiscv | 1 963 | 1 278 | 5 | 4 | |
-| of which accelerators (ML-DSA, ML-KEM, DMA, TRNG, AES) | 8 223 | 4 067 | 5.5 | 4 | |
-| of which SHAKE (shared) | 3 682 | 1 619 | 0 | 0 | |
+| Whole board | 14 862 (71 %) | 9 883 | 42.5 (85 %) | 8 | 0.32 ns |
+| of which VexRiscv | 1 916 | 1 278 | 5 | 4 | |
+| of which accelerators (ML-DSA, ML-KEM, DMA, TRNG, AES) | 8 286 | 4 067 | 5.5 | 4 | |
+| of which SHAKE (shared) | 3 683 | 1 619 | 0 | 0 | |
 | of which ML-DSA polynomial unit (poly_arith, pipelined, with the accumulator) | 776 | 216 | 3.5 | 2 | |
 | of which ML-KEM only (kem_poly, kem_sampler, kem_cbd) | 1 025 | 290 | 2 | 2 | |
 | of which ML-KEM polynomial unit (kem_poly, pipelined) | 605 | 120 | 2 | 2 | |
-| of which DMA (accel_dma, ML-KEM and ML-DSA modes) | 531 | 180 | 0 | 0 | |
-| of which entropy source with health tests (trng, fixed placement) | 174 | 79 | 0 | 0 | |
+| of which DMA (accel_dma, ML-KEM and ML-DSA modes) | 591 | 180 | 0 | 0 | |
+| of which entropy source with health tests (trng, fixed placement) | 175 | 79 | 0 | 0 | |
 | of which AES-256 core (aes_core) | 1 218 | 397 | 0 | 0 | |
 | of which GHASH (ghash) | 636 | 518 | 0 | 0 | |
-| of which MIG DDR3 controller | 4 312 | 3 550 | 0 | 0 | |
-| Whole board minus the MIG (CPU, 128 KB BRAM, accelerators, DMA, TRNG, AES, UART, DDR3 bridge) | 10 526 | 6 285 | 42.5 | 8 | |
+| of which MIG DDR3 controller (with its XADC temperature monitor) | 4 314 | 3 550 | 0 | 0 | |
+| Whole board minus the MIG (CPU, 128 KB BRAM, accelerators, DMA, TRNG, AES, UART, DDR3 bridge) | 10 548 | 6 333 | 42.5 | 8 | |
 
 The pipelined polynomial units cost 141 LUTs and 1.5 BRAM tiles (the scratch RAMs) on the whole board
 compared with the build before them (14 546 LUTs, 9 805 FFs, 24.5 BRAM, 9 DSP), and the worst slack
@@ -725,8 +725,23 @@ the ring oscillators added 41 LUTs: the logic next to the rings now sits in its 
 longer merged with the logic around it (the trng row grew from 139 to 174 LUTs). The BRAM for ML-DSA-65
 and 87 (64 to 128 KB) took 16 BRAM tiles and almost no logic; the worst slack went from 0.54 to 0.34 ns, and
 the ring oscillators came out byte for byte the same as the reference again. The secure boot ROM lives in
-the same BRAM, and its write protection left the board at 14 838 LUTs (the numbers above are from that
-build, worst slack 0.69 ns; the rings again identical to the reference).
+the same BRAM, and its write protection left the board at 14 838 LUTs (worst slack 0.69 ns; the rings
+again identical to the reference). The SLH-DSA verifier is firmware only and did not change the hardware.
+Reading the die temperature (below) added 24 LUTs and 48 FFs (14 862 LUTs, 9 883 FFs; the numbers above
+are from that build, worst slack 0.32 ns, again in the `kem_poly` Barrett reduction; the rings again
+identical to the reference).
+
+### Die temperature
+
+The only XADC of the XC7A35T already belongs to the MIG: its temperature monitor reads the die
+temperature every few milliseconds to keep the DDR3 read timing calibrated, and puts the 12-bit code on
+the `device_temp` port. The board passes that code through two synchronising flops into the CPU clock
+domain (it is taken only when two samples in a row agree) and makes it readable at 0x8200_0010; the
+firmware converts it with T = code x 503.975 / 4096 - 273.15 (UG480) to tenths of a degree. The ML-DSA and
+ML-KEM applications print it at the start, and the raw-sample command of the entropy source (`R`) prints
+it before the samples, so an entropy measurement records the temperature it was taken at. On the board
+the die sits at 45 to 52 degrees C with the DDR3 running; the board simulation (`board/sim`) drives a
+fixed code for 50.0 degrees C and checks the printed value.
 
 Adding ML-KEM to an ML-DSA design costs about 1 000 LUTs (plus the DMA), because the SHAKE core, the largest block, is shared.
 The board numbers vary by several hundred LUTs between builds, mostly in SHAKE, whose code did not change:
@@ -823,6 +838,7 @@ powershell -File host\trng_board.ps1                 # raw entropy samples, ML-K
 powershell -File host\trng_sign.ps1                  # ML-DSA key from on-chip entropy, hedged signatures
 powershell -File host\channel_demo.ps1               # ML-KEM-768 + AES-256-GCM channel with OpenSSL
 powershell -File host\secure_boot_demo.ps1           # secure boot: bad images refused, the signed one runs
+                                                     #   (-Short: the summary in short lines, for a photo of the screen)
 bash ../trng/assess.sh                               # SP 800-90B assessment of the samples (NIST tool)
 ```
 

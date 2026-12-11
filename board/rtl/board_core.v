@@ -18,6 +18,8 @@
 //   0x8200_0000  GPIO -> LEDs
 //   0x8200_0004  UART divider, 0x8200_0008 UART data (115200 baud)
 //   0x8200_000C  cycle counter (the cycle CSR reads as 0 in this core variant)
+//   0x8200_0010  die temperature, 12-bit XADC code: T = code * 503.975 / 4096 - 273.15 degrees C. The only
+//                XADC of the device belongs to the MIG (its temperature monitor), which passes the code on.
 //   0x8400_0000  accelerators: poly_arith, shake, rej_sampler, kem_poly, kem_sampler (map in mldsa_accel.sv)
 //   0x9000_0020  cycle counter again, at the address of the simulation SoC soc_vex.sv (mldsa_regs.h)
 //   other IO addresses read as 0
@@ -32,6 +34,7 @@ module board_core #(
     output wire [3:0]   led,
     output wire         uart_tx,
     input  wire         uart_rx,
+    input  wire [11:0]  device_temp,      // from the MIG temperature monitor, another clock domain
 
     // MIG native interface (ui_clk domain)
     input  wire         ui_clk,
@@ -202,10 +205,21 @@ module board_core #(
     // GPIO, UART, cycle counter: 0x0200_0000..0x0200_000F, cycle counter also at 0x1000_0020
     wire        loc_sel = io_valid && (io_addr[31:4] == 28'h020_0000);
     wire        cyc_sel = io_valid && (io_addr == 32'h1000_0020);
+    wire        tmp_sel = io_valid && (io_addr == 32'h0200_0010);
     wire [1:0]  loc_reg = io_addr[3:2];
     reg         loc_ack = 1'b0;
     reg  [31:0] loc_q   = 32'h0;
     wire        loc_req = loc_sel && !loc_ack;
+
+    // die temperature: changes every few ms, so two flops and "the same value twice" are enough
+    (* ASYNC_REG = "TRUE" *) reg [11:0] temp_s1 = 12'h0, temp_s2 = 12'h0;
+    reg [11:0] temp_s3 = 12'h0, temp_q = 12'h0;
+    always @(posedge clk) begin
+        temp_s1 <= device_temp;
+        temp_s2 <= temp_s1;
+        temp_s3 <= temp_s2;
+        if (temp_s2 == temp_s3) temp_q <= temp_s3;
+    end
 
     reg  [31:0] gpio_reg  = 32'h0;
     reg  [31:0] cycle_cnt = 32'h0;
@@ -238,6 +252,7 @@ module board_core #(
             2'd3: begin loc_q <= cycle_cnt; loc_ack <= 1'b1; end
         endcase
         else if (cyc_sel && !loc_ack) begin loc_q <= cycle_cnt; loc_ack <= 1'b1; end
+        else if (tmp_sel && !loc_ack) begin loc_q <= {20'h0, temp_q}; loc_ack <= 1'b1; end
     end
 
     // accelerators: 0x0400_0000..0x04FF_FFFF
@@ -256,7 +271,7 @@ module board_core #(
     // IO addresses with no device answer 0 instead of hanging the core
     reg nul_ack = 1'b0;
     always @(posedge clk)
-        nul_ack <= io_valid && !loc_sel && !cyc_sel && !acc_sel && !nul_ack;
+        nul_ack <= io_valid && !loc_sel && !cyc_sel && !tmp_sel && !acc_sel && !nul_ack;
 
     // ---------------- dBus response ----------------
     assign d_ack = d_ram_ack || (owner == O_D && br_ack) || loc_ack || acc_ready || nul_ack;

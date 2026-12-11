@@ -194,7 +194,8 @@ int main(void)
 {
     UART_DIV = UART_DIVIDER;
     GPIO = 1;
-    uart_puts(MLDSA_NAME " on Arty A7-35T, " CPU_NAME " + SHAKE / NTT / sampler accelerators\r\n");
+    uart_puts(MLDSA_NAME " on Arty A7-35T, " CPU_NAME " + SHAKE / NTT / sampler accelerators, die ");
+    uart_put_temp(); uart_puts("\r\n");
     for (;;) {
         uart_puts("READY\r\n");
         uint8_t c = uart_getc_block();

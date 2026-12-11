@@ -157,6 +157,7 @@ static void cmd_raw(void)
     uint32_t n = 0;
     for (int i = 0; i < 4; i++) n |= (uint32_t)uart_getc_block() << (8 * i);
     if (n == 0 || n > (8u << 20) || (n & 3)) { uart_puts("ERROR: length\r\n"); return; }
+    uart_puts("TEMP "); uart_put_temp(); uart_puts("\r\n");     // die temperature at the collection
     trng_on();
     uint32_t w, stat = 0;
     for (uint32_t i = 0; i < n / 4; i++) {
@@ -202,7 +203,8 @@ int main(void)
 {
     UART_DIV = UART_DIVIDER;
     GPIO = 1;
-    uart_puts(MLKEM_NAME " on Arty A7-35T, " CPU_NAME " + SHAKE / NTT / sampler accelerators\r\n");
+    uart_puts(MLKEM_NAME " on Arty A7-35T, " CPU_NAME " + SHAKE / NTT / sampler accelerators, die ");
+    uart_put_temp(); uart_puts("\r\n");
     for (;;) {
         uart_puts("READY\r\n");
         uint8_t cmd = uart_getc_block();
